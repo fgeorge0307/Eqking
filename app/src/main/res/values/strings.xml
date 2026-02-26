@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Eqking</string>
+    <string name="fab_content_description">Action</string>
+    <string name="image_view_item_transform_content_description">Image</string>
+    <string name="nav_header_desc">Header Description</string>
+    <string name="nav_header_title">Eqking Header</string>
+    <string name="nav_header_subtitle">Master your sound</string>
+    <string name="menu_transform">Transform</string>
+    <string name="menu_reflow">Reflow</string>
+    <string name="menu_slideshow">Slideshow</string>
+    <string name="menu_settings">Settings</string>
+</resources>
