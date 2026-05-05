@@ -122,6 +122,20 @@
                 android:resource="@xml/widget_now_playing_info" />
         </receiver>
 
+        <!-- Master Power Toggle Widget -->
+        <receiver
+            android:name=".widget.PowerToggleWidget"
+            android:exported="true"
+            android:label="Power Toggle">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.geofelixprimesolution.eqking.widget.ACTION_TOGGLE_POWER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_power_toggle_info" />
+        </receiver>
+
     </application>
 
 </manifest>

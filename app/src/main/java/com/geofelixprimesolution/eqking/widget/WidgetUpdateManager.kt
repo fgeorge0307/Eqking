@@ -39,6 +39,13 @@ object WidgetUpdateManager {
                     NowPlayingWidget.notifyAll(appContext)
                 }
             }
+
+            // Observe master power switch — update Power Toggle Widget
+            launch {
+                EqRepository.isGlobalEqEnabled.collect {
+                    PowerToggleWidget.notifyAll(appContext)
+                }
+            }
         }
     }
 
