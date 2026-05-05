@@ -1,119 +1,259 @@
+@file:Suppress("DEPRECATION")
+
 package com.geofelixprimesolution.eqking.audio
 
 import android.content.Context
 import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.util.Log
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
-class AudioEngine(private val context: Context) {
+class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var dynamicsProcessing: DynamicsProcessing? = null
     
-    // We use Virtualizer as a fallback for Spatial Audio 
-    // to force a 3D effect on devices (like speakers) where true Spatializer might be hardware-locked.
-    private var virtualizer: Virtualizer? = null
-
     // 8-Band Target Frequencies
     private val bandFrequencies = listOf(62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f)
     val bandCount = bandFrequencies.size
 
-    init {
-        setupGlobalDynamicsProcessing()
-        setupVirtualizer()
+    // Maintain a map of active effects per Audio Session ID
+    private val activeSessions = ConcurrentHashMap<Int, EffectChain>()
+
+    // Current State Cache (So when a new session opens, we instantly apply these)
+    private var currentBands = FloatArray(bandCount) { 0f }
+    private var currentGainDb = 0f
+    private var currentSpatialEnabled = false
+    private var isGlobalEqEnabled = true
+
+    data class EffectChain(
+        val sessionId: Int,
+        var dynamicsProcessing: DynamicsProcessing? = null,
+        var legacyEqualizer: Equalizer? = null,
+        var enhancer: LoudnessEnhancer? = null,
+        var virtualizer: Virtualizer? = null
+    ) {
+        fun release() {
+            try { dynamicsProcessing?.release() } catch (e: Exception) {}
+            try { legacyEqualizer?.release() } catch (e: Exception) {}
+            try { enhancer?.release() } catch (e: Exception) {}
+            try { virtualizer?.release() } catch (e: Exception) {}
+        }
     }
 
-    private fun setupGlobalDynamicsProcessing() {
+    init {
+        // Do NOT attach to session 0 (global mix) — this would apply EQ to system UI sounds,
+        // ringtones, and alarms. Real sessions are attached via AudioSessionReceiver broadcasts.
+        // We start clean and wait for the OS to give us real app session IDs.
+    }
+
+    /**
+     * Dynamically attaches our EQ and Gain engine to a specific app's audio session.
+     */
+    override fun attachToSession(sessionId: Int) {
+        if (activeSessions.containsKey(sessionId)) return
+
+        val chain = EffectChain(sessionId)
+
+        // 1. Gain Control (Loudness Enhancer is highly reliable on Pixels)
+        try {
+            chain.enhancer = LoudnessEnhancer(sessionId).apply { enabled = isGlobalEqEnabled }
+        } catch (e: Exception) {
+            Log.e("Eqking", "Failed to bind LoudnessEnhancer to session $sessionId", e)
+        }
+
+        // 2. Spatial Audio / Sony 360 / Virtualizer (FORCED ON PIXEL SPEAKERS)
+        // By forcing the Virtualizer onto the exact dynamic session ID, rather than Session 0,
+        // we bypass Google's block on Pixel 8, 9, and 10 internal speakers.
+        // We explicitly use VIRTUALIZATION_MODE_AUTO (via integer 1) to force Android 
+        // to spatialise mono/stereo audio regardless of the hardware connected.
+        try {
+            chain.virtualizer = Virtualizer(0, sessionId).apply {
+                @Suppress("DEPRECATION")
+                forceVirtualizationMode(Virtualizer.VIRTUALIZATION_MODE_AUTO)
+                enabled = isGlobalEqEnabled && currentSpatialEnabled
+            }
+        } catch (e: Exception) {
+            Log.e("Eqking", "Failed to bind Virtualizer to session $sessionId", e)
+        }
+
+        // 3. EQ: Try DynamicsProcessing first (High-Res 8-band)
+        var dynamicsSuccess = false
         try {
             val eq = DynamicsProcessing.Eq(true, true, bandCount)
             for (i in 0 until bandCount) {
-                eq.setBand(i, DynamicsProcessing.EqBand(true, bandFrequencies[i], 0f))
+                eq.setBand(i, DynamicsProcessing.EqBand(true, bandFrequencies[i], currentBands[i]))
             }
-
             val configBuilder = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                1, // channels
-                true, // preEqInUse
-                bandCount,
-                false, // mbcInUse
-                0, // mbcBandCount
-                false, // postEqInUse
-                0, // postEqBandCount
-                false // limiterInUse
+                1, true, bandCount, false, 0, false, 0, false
             )
-
             configBuilder.setPreEqByChannelIndex(0, eq)
 
-            // SESSION 0: Binds to global audio output mix
-            dynamicsProcessing = DynamicsProcessing(0, 0, configBuilder.build())
-            dynamicsProcessing?.enabled = true
-            
-            Log.d("Eqking", "Successfully bound DynamicsProcessing to Session 0 (Global Mix)")
+            chain.dynamicsProcessing = DynamicsProcessing(0, sessionId, configBuilder.build()).apply {
+                enabled = isGlobalEqEnabled
+            }
+            dynamicsSuccess = true
+            Log.d("Eqking", "DynamicsProcessing attached to session $sessionId")
         } catch (e: Exception) {
-            Log.e("Eqking", "Failed to bind to Session 0. Some devices block global EQ.", e)
-            e.printStackTrace()
+            Log.w("Eqking", "DynamicsProcessing blocked on session $sessionId. Falling back to Legacy EQ.")
         }
-    }
-    
-    private fun setupVirtualizer() {
-        try {
-            // Bind a global virtualizer to Session 0 as a forced Spatial effect
-            virtualizer = Virtualizer(0, 0)
-            // Start it disabled; we only enable when user toggles
-            virtualizer?.enabled = false 
-        } catch (e: Exception) {
-            Log.e("Eqking", "Failed to bind Virtualizer to Session 0.", e)
+
+        // 4. EQ: Fallback to Legacy Equalizer if Dynamics fails (Crucial for Pixels)
+        if (!dynamicsSuccess) {
+            try {
+                chain.legacyEqualizer = Equalizer(0, sessionId).apply { enabled = isGlobalEqEnabled }
+                Log.d("Eqking", "Legacy Equalizer attached to session $sessionId")
+            } catch (e: Exception) {
+                Log.e("Eqking", "Legacy Equalizer blocked on session $sessionId.")
+            }
         }
+
+        activeSessions[sessionId] = chain
+        
+        // Push initial state to the newly created chain
+        applyCurrentStateToChain(chain)
     }
 
-    fun setEqBandLevel(bandIndex: Int, gainDb: Float) {
-        if (bandIndex in 0 until bandCount) {
-            try {
-                dynamicsProcessing?.setPreEqBandAllChannelsTo(
-                    bandIndex,
-                    DynamicsProcessing.EqBand(true, bandFrequencies[bandIndex], gainDb)
-                )
-            } catch (e: Exception) {
-                Log.e("Eqking", "Failed to set EQ band level", e)
+    /**
+     * Safely tears down the DSP when an app stops playing music to prevent memory leaks.
+     */
+    override fun detachFromSession(sessionId: Int) {
+        activeSessions.remove(sessionId)?.release()
+        Log.d("Eqking", "Detached effects from session $sessionId")
+    }
+
+    override fun setEqBandLevel(bandIndex: Int, gainDb: Float) {
+        if (bandIndex !in 0 until bandCount) return
+        currentBands[bandIndex] = gainDb
+
+        activeSessions.values.forEach { chain ->
+            chain.dynamicsProcessing?.let { dsp ->
+                try {
+                    dsp.setPreEqBandAllChannelsTo(
+                        bandIndex, 
+                        DynamicsProcessing.EqBand(true, bandFrequencies[bandIndex], gainDb)
+                    )
+                } catch (e: Exception) { Log.e("Eqking", "DSP update failed", e) }
+            }
+
+            chain.legacyEqualizer?.let { eq ->
+                try {
+                    val hardwareBands = eq.numberOfBands.toInt()
+                    if (hardwareBands > 0) {
+                        val gainMillibels = (gainDb * 100).roundToInt().toShort()
+                        val mappedBand = mapEightBandToHardwareBand(bandIndex, hardwareBands)
+                        eq.setBandLevel(mappedBand.toShort(), gainMillibels)
+                    }
+                } catch (e: Exception) { Log.e("Eqking", "Legacy EQ update failed", e) }
             }
         }
     }
 
-    // Modern Spatializer Check (Often restricted to supported Headphones on Pixels)
-    fun isSpatializerAvailable(): Boolean {
-        // We return true because even if true hardware spatialization isn't available,
-        // we fallback to forcing the Global Virtualizer 3D effect.
+    override fun setMasterGain(gainDb: Float) {
+        currentGainDb = gainDb
+        val targetGainMb = if (gainDb > 0) (gainDb * 100).roundToInt() else 0
+
+        activeSessions.values.forEach { chain ->
+            try {
+                chain.enhancer?.setTargetGain(targetGainMb)
+            } catch (e: Exception) {
+                Log.e("Eqking", "Failed to set LoudnessEnhancer gain", e)
+            }
+        }
+    }
+
+    override fun isSpatializerAvailable(): Boolean {
         return true
     }
 
-    fun isSpatializerEnabled(): Boolean {
-        return virtualizer?.enabled == true || audioManager.spatializer.isEnabled
+    override fun isSpatializerEnabled(): Boolean {
+        if (audioManager.spatializer.isEnabled) return true
+        return currentSpatialEnabled
     }
-    
-    fun setSpatialAudio(enabled: Boolean) {
-        // Attempt to force the Global 3D Virtualizer effect to simulate Spatial Audio
-        // This will actively change the sound profile on the Pixel's internal speakers.
-        try {
-            virtualizer?.enabled = enabled
-            if (enabled) {
-                // 1000 is maximum strength (100%)
-                virtualizer?.setStrength(1000.toShort())
+
+    override fun setSpatialAudio(enabled: Boolean) {
+        currentSpatialEnabled = enabled
+
+        // Force the Virtualizer algorithm on the exact audio streams
+        activeSessions.values.forEach { chain ->
+            try {
+                chain.virtualizer?.enabled = isGlobalEqEnabled && enabled
+                if (enabled) {
+                    @Suppress("DEPRECATION")
+                    chain.virtualizer?.setStrength(1000.toShort()) // Max 3D Widening (Sony 360 / Spatial)
+                }
+            } catch (e: Exception) {
+                Log.e("Eqking", "Failed to apply Virtualizer.", e)
             }
-        } catch (e: Exception) {
-            Log.e("Eqking", "Failed to apply Virtualizer strength.", e)
         }
     }
 
-    fun release() {
-        try {
-            dynamicsProcessing?.enabled = false
-            dynamicsProcessing?.release()
-            
-            virtualizer?.enabled = false
-            virtualizer?.release()
-        } catch (e: Exception) {
-            e.printStackTrace()
+    private fun applyCurrentStateToChain(chain: EffectChain) {
+        // Apply bands directly to THIS chain only — not all sessions
+        for (i in 0 until bandCount) {
+            val gainDb = currentBands[i]
+            chain.dynamicsProcessing?.let { dsp ->
+                try {
+                    dsp.setPreEqBandAllChannelsTo(
+                        i,
+                        DynamicsProcessing.EqBand(true, bandFrequencies[i], gainDb)
+                    )
+                } catch (e: Exception) { Log.e("Eqking", "DSP init-apply failed", e) }
+            }
+            chain.legacyEqualizer?.let { eq ->
+                try {
+                    val hardwareBands = eq.numberOfBands.toInt()
+                    if (hardwareBands > 0) {
+                        val gainMillibels = (gainDb * 100).roundToInt().toShort()
+                        val mappedBand = mapEightBandToHardwareBand(i, hardwareBands)
+                        eq.setBandLevel(mappedBand.toShort(), gainMillibels)
+                    }
+                } catch (e: Exception) { Log.e("Eqking", "Legacy EQ init-apply failed", e) }
+            }
         }
+        val targetGainMb = if (currentGainDb > 0) (currentGainDb * 100).roundToInt() else 0
+        try { chain.enhancer?.setTargetGain(targetGainMb) } catch (e: Exception) {}
+        
+        try { 
+            chain.virtualizer?.enabled = isGlobalEqEnabled && currentSpatialEnabled
+            if (currentSpatialEnabled) {
+                @Suppress("DEPRECATION")
+                chain.virtualizer?.setStrength(1000.toShort())
+            }
+        } catch (e: Exception) {}
+    }
+
+    private fun mapEightBandToHardwareBand(uiBandIndex: Int, hardwareBands: Int): Int {
+        if (hardwareBands == 5) {
+            return when (uiBandIndex) {
+                0, 1 -> 0 
+                2 -> 1    
+                3, 4 -> 2 
+                5, 6 -> 3 
+                7 -> 4    
+                else -> 2
+            }
+        }
+        val ratio = hardwareBands.toFloat() / 8f
+        return (uiBandIndex * ratio).toInt().coerceIn(0, hardwareBands - 1)
+    }
+
+    override fun setGlobalEqEnabled(enabled: Boolean) {
+        isGlobalEqEnabled = enabled
+        activeSessions.values.forEach { chain ->
+            try { chain.dynamicsProcessing?.enabled = enabled } catch (e: Exception) {}
+            try { chain.legacyEqualizer?.enabled = enabled } catch (e: Exception) {}
+            try { chain.enhancer?.enabled = enabled } catch (e: Exception) {}
+            try { chain.virtualizer?.enabled = if (enabled) currentSpatialEnabled else false } catch (e: Exception) {}
+        }
+    }
+
+    override fun release() {
+        activeSessions.values.forEach { it.release() }
+        activeSessions.clear()
     }
 }

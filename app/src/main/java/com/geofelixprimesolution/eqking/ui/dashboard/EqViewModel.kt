@@ -21,6 +21,11 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     // Pull from the shared EqRepository (The UI will observe this, the Service will react to it)
     val bands: StateFlow<List<Float>> = EqRepository.bands
     val isSpatialAudioEnabled: StateFlow<Boolean> = EqRepository.isSpatialAudioEnabled
+    val masterGain: StateFlow<Float> = EqRepository.masterGain
+    val startupPresetName: StateFlow<String?> = EqRepository.startupPresetName
+    val isGlobalEqEnabled: StateFlow<Boolean> = EqRepository.isGlobalEqEnabled
+    val isAutoEqEnabled: StateFlow<Boolean> = EqRepository.isAutoEqEnabled
+    val isGraphicEqEnabled: StateFlow<Boolean> = EqRepository.isGraphicEqEnabled
 
     // We assume it's true to allow UI interaction; the engine does the hardware verification under the hood.
     val isSpatialAudioAvailable = true
@@ -29,14 +34,27 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     val savedProfiles: StateFlow<List<EqProfile>> = dao.getAllProfiles()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
-    // Expose active preset name
-    val activePresetName: StateFlow<String?> = EqRepository.activePresetName
-
     // Expose connected Bluetooth Headphone state to the UI
     val connectedDevice: StateFlow<ConnectedHeadphone> = bluetoothScanner.connectedDevice
-        .stateIn(viewModelScope, SharingStarted.Lazily, ConnectedHeadphone("Phone Speaker", "SBC", false))
+        .stateIn(viewModelScope, SharingStarted.Lazily, ConnectedHeadphone("Phone Speaker", "AAC", "320 kbps", false, null))
 
-    // Pre-configured Factory Presets (Values from -1f to 1f)
+    // ──────────────────────────────────────────────────────────────────────────
+    // OEM Signature Sounds (Custom Targets for Premium Headphones)
+    // ──────────────────────────────────────────────────────────────────────────
+    val oemPresets = listOf(
+        EqProfile(0, "Sony Clear Bass", false, 0.8f, 0.6f, 0.2f, 0.0f, -0.1f, 0.1f, 0.3f, 0.4f),
+        EqProfile(0, "B&O Beosonic", true, 0.6f, 0.3f, -0.1f, -0.2f, 0.1f, 0.3f, 0.5f, 0.6f),
+        EqProfile(0, "AirPods Max (Adaptive)", true, 0.3f, 0.1f, 0.0f, 0.0f, 0.1f, 0.1f, 0.3f, 0.2f),
+        EqProfile(0, "Sonos Cinema", true, 0.7f, 0.5f, 0.2f, 0.0f, 0.2f, 0.4f, 0.6f, 0.5f),
+        EqProfile(0, "KEF Audiophile", false, 0.1f, 0.0f, -0.1f, -0.1f, 0.0f, 0.1f, 0.2f, 0.1f),
+        EqProfile(0, "Nothing Punch", false, 0.7f, 0.5f, 0.1f, -0.2f, 0.0f, 0.2f, 0.5f, 0.6f),
+        EqProfile(0, "Bose Warm Signature", false, 0.5f, 0.4f, 0.1f, 0.0f, 0.1f, 0.2f, 0.1f, -0.1f),
+        EqProfile(0, "Sennheiser Natural", false, 0.4f, 0.3f, 0.1f, 0.0f, 0.1f, 0.0f, 0.3f, 0.4f)
+    )
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // Classic Factory Presets
+    // ──────────────────────────────────────────────────────────────────────────
     val factoryPresets = listOf(
         EqProfile(0, "Bass Boost", false, 0.8f, 0.6f, 0.3f, 0f, 0f, 0f, 0.2f, 0.2f),
         EqProfile(0, "Acoustic", false, 0.2f, 0.3f, 0.4f, 0.2f, 0.1f, 0.2f, 0.3f, 0.3f),
@@ -47,8 +65,37 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        // Start looking for connected devices immediately
+        // Start scanning immediately and observe for OEM preset auto-switching
         bluetoothScanner.startScanning()
+        // Auto-switch to OEM Signature Presets based on detected Hardware Input/Output
+        viewModelScope.launch {
+            bluetoothScanner.connectedDevice.collect { device ->
+                val lowerName = device.name.lowercase()
+                
+                val matchingPreset = oemPresets.firstOrNull { preset ->
+                    val presetName = preset.name.lowercase()
+                    when {
+                        presetName.contains("sony") && (lowerName.contains("wh-") || lowerName.contains("wf-") || lowerName.contains("linkbuds")) -> true
+                        presetName.contains("airpods max") && lowerName.contains("airpods max") -> true
+                        presetName.contains("b&o") && (lowerName.contains("beoplay") || lowerName.contains("h95") || lowerName.contains("portal") || lowerName.contains("hx")) -> true
+                        presetName.contains("sonos") && lowerName.contains("sonos") -> true
+                        presetName.contains("kef") && (lowerName.contains("mu7") || lowerName.contains("kef")) -> true
+                        presetName.contains("nothing") && lowerName.contains("nothing") -> true
+                        presetName.contains("bose") && (lowerName.contains("quietcomfort") || lowerName.contains("bose") || lowerName.contains("qc")) -> true
+                        presetName.contains("sennheiser") && lowerName.contains("momentum") -> true
+                        else -> false
+                    }
+                }
+
+                if (matchingPreset != null) {
+                    // Auto-load the detected signature EQ
+                    loadFactoryPreset(matchingPreset)
+                } else if (device.name == "Internal Speaker") {
+                    // Provide a flat, clean pass-through for the hi-res internal speaker
+                    resetToFlat()
+                }
+            }
+        }
     }
 
     fun updateBand(index: Int, rawValue: Float) {
@@ -56,19 +103,41 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
         EqRepository.updateBand(index, clampedValue)
     }
 
+    fun updateMasterGain(rawValue: Float) {
+        val clampedValue = rawValue.coerceIn(-1f, 1f)
+        EqRepository.setMasterGain(clampedValue)
+    }
+
     fun toggleSpatialAudio(enabled: Boolean) {
         EqRepository.setSpatialAudio(enabled)
+    }
+
+    fun toggleGlobalEq(enabled: Boolean) {
+        EqRepository.setGlobalEqEnabled(enabled)
+    }
+
+    fun toggleAutoEq(enabled: Boolean) {
+        EqRepository.setAutoEqEnabled(enabled)
+    }
+
+    fun toggleGraphicEq(enabled: Boolean) {
+        EqRepository.setGraphicEqEnabled(enabled)
     }
 
     fun resetToFlat() {
         val flatBands = List(8) { 0f }
         EqRepository.setBands(flatBands)
-        EqRepository.setActivePreset(null)
+        EqRepository.setMasterGain(0f)
+        EqRepository.setActivePresetName("Flat")
     }
 
     fun loadFactoryPreset(preset: EqProfile) {
         loadProfile(preset)
-        EqRepository.setActivePreset(preset.name)
+    }
+
+    /** Pin or unpin a preset to auto-load on every cold start. */
+    fun setStartupPreset(presetName: String?) {
+        EqRepository.setStartupPreset(presetName)
     }
 
     // Room Database Operations
@@ -88,6 +157,7 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             dao.insertProfile(profile)
+            EqRepository.setActivePresetName(name)
         }
     }
 
@@ -98,7 +168,7 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
             profile.band4, profile.band5, profile.band6, profile.band7
         )
         EqRepository.setBands(loadedBands)
-        EqRepository.setActivePreset(profile.name)
+        EqRepository.setActivePresetName(profile.name)
     }
 
     fun deleteProfile(profile: EqProfile) {

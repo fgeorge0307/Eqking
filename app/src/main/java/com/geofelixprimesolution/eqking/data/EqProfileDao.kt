@@ -17,4 +17,7 @@ interface EqProfileDao {
 
     @Delete
     suspend fun deleteProfile(profile: EqProfile)
+
+    @Query("SELECT * FROM eq_profiles WHERE name = :name LIMIT 1")
+    suspend fun getProfileByName(name: String): EqProfile?
 }

@@ -1,14 +1,49 @@
 package com.geofelixprimesolution.eqking.audio
 
+import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 
 /**
  * Singleton repository to bridge the Jetpack Compose ViewModel (UI)
  * and the Foreground Service (AudioEngine).
+ *
+ * EQ settings are persisted via SharedPreferences so that user-tuned
+ * bands survive app restarts and process death.
  */
 object EqRepository {
+    private const val PREFS_NAME = "eqking_eq_prefs"
+    private const val KEY_BAND_PREFIX = "band_"
+    private const val KEY_MASTER_GAIN = "master_gain"
+    private const val KEY_SPATIAL = "spatial_enabled"
+    private const val KEY_PRESET_NAME = "active_preset_name"
+    private const val KEY_STARTUP_PRESET = "startup_preset_name"  // null = none pinned
+    private const val KEY_GLOBAL_EQ = "global_eq_enabled"
+    private const val KEY_AUTO_EQ = "auto_eq_enabled"
+    private const val KEY_GRAPHIC_EQ = "graphic_eq_enabled"
+
+    private var prefs: SharedPreferences? = null
+
+    /** Call once from Application.onCreate() or EqService.onCreate() */
+    fun init(context: Context) {
+        if (prefs != null) return
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // Restore persisted values into StateFlows on startup
+        val savedBands = (0..7).map { i ->
+            prefs!!.getFloat("$KEY_BAND_PREFIX$i", 0f)
+        }
+        _bands.value = savedBands
+        _masterGain.value = prefs!!.getFloat(KEY_MASTER_GAIN, 0f)
+        _isSpatialAudioEnabled.value = prefs!!.getBoolean(KEY_SPATIAL, false)
+        _activePresetName.value = prefs!!.getString(KEY_PRESET_NAME, "Flat") ?: "Flat"
+        // Expose startup preset name so EqService can auto-load it
+        _startupPresetName.value = prefs!!.getString(KEY_STARTUP_PRESET, null)
+        _isGlobalEqEnabled.value = prefs!!.getBoolean(KEY_GLOBAL_EQ, true)
+        _isAutoEqEnabled.value = prefs!!.getBoolean(KEY_AUTO_EQ, false)
+        _isGraphicEqEnabled.value = prefs!!.getBoolean(KEY_GRAPHIC_EQ, false)
+    }
+
     // 8-Band Equalizer Values (-1f to 1f)
     private val _bands = MutableStateFlow(List(8) { 0f })
     val bands: StateFlow<List<Float>> = _bands
@@ -17,26 +52,78 @@ object EqRepository {
     private val _isSpatialAudioEnabled = MutableStateFlow(false)
     val isSpatialAudioEnabled: StateFlow<Boolean> = _isSpatialAudioEnabled
 
-    // Currently active preset name (null when custom/manual adjustments)
-    private val _activePresetName = MutableStateFlow<String?>(null)
-    val activePresetName: StateFlow<String?> = _activePresetName
+    // Master Gain Status (-1f to 1f) mapping to (-15dB to +15dB)
+    private val _masterGain = MutableStateFlow(0f)
+    val masterGain: StateFlow<Float> = _masterGain
+
+    // Used for external widgets
+    private val _activePresetName = MutableStateFlow("Flat / Custom")
+    val activePresetName: StateFlow<String> = _activePresetName
+
+    // Name of the preset the user wants to auto-load every time the app starts (null = none)
+    private val _startupPresetName = MutableStateFlow<String?>(null)
+    val startupPresetName: StateFlow<String?> = _startupPresetName
+
+    private val _isGlobalEqEnabled = MutableStateFlow(true)
+    val isGlobalEqEnabled: StateFlow<Boolean> = _isGlobalEqEnabled
+
+    private val _isAutoEqEnabled = MutableStateFlow(false)
+    val isAutoEqEnabled: StateFlow<Boolean> = _isAutoEqEnabled
+
+    private val _isGraphicEqEnabled = MutableStateFlow(false)
+    val isGraphicEqEnabled: StateFlow<Boolean> = _isGraphicEqEnabled
 
     fun updateBand(index: Int, value: Float) {
-        _bands.update { current ->
-            current.toMutableList().apply { set(index, value) }
-        }
-        _activePresetName.value = null // Manual change clears active preset
+        val current = _bands.value.toMutableList()
+        current[index] = value
+        _bands.value = current
+        _activePresetName.value = "Custom"
+        prefs?.edit()?.putFloat("$KEY_BAND_PREFIX$index", value)?.apply()
     }
 
     fun setBands(newBands: List<Float>) {
         _bands.value = newBands
+        prefs?.edit()?.apply {
+            newBands.forEachIndexed { i, v -> putFloat("$KEY_BAND_PREFIX$i", v) }
+            apply()
+        }
     }
 
     fun setSpatialAudio(enabled: Boolean) {
         _isSpatialAudioEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SPATIAL, enabled)?.apply()
     }
 
-    fun setActivePreset(name: String?) {
+    fun setMasterGain(gain: Float) {
+        _masterGain.value = gain
+        prefs?.edit()?.putFloat(KEY_MASTER_GAIN, gain)?.apply()
+    }
+
+    fun setActivePresetName(name: String) {
         _activePresetName.value = name
+        prefs?.edit()?.putString(KEY_PRESET_NAME, name)?.apply()
+    }
+
+    /** Pin a preset name to auto-load on every cold start. Pass null to clear. */
+    fun setStartupPreset(name: String?) {
+        _startupPresetName.value = name
+        prefs?.edit()?.putString(KEY_STARTUP_PRESET, name)?.apply()
+    }
+
+    fun getStartupPresetName(): String? = _startupPresetName.value
+
+    fun setGlobalEqEnabled(enabled: Boolean) {
+        _isGlobalEqEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_GLOBAL_EQ, enabled)?.apply()
+    }
+
+    fun setAutoEqEnabled(enabled: Boolean) {
+        _isAutoEqEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AUTO_EQ, enabled)?.apply()
+    }
+
+    fun setGraphicEqEnabled(enabled: Boolean) {
+        _isGraphicEqEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_GRAPHIC_EQ, enabled)?.apply()
     }
 }

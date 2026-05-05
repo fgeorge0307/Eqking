@@ -10,4 +10,9 @@
     <string name="menu_reflow">Reflow</string>
     <string name="menu_slideshow">Slideshow</string>
     <string name="menu_settings">Settings</string>
+
+    <!-- Widget descriptions -->
+    <string name="widget_eq_visualizer_description">Live EQ waveform on your home screen</string>
+    <string name="widget_now_playing_description">Now Playing controls with album art</string>
+    <string name="widget_mini_eq_description">Mini EQ status bar</string>
 </resources>

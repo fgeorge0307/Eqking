@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
     <application
         android:allowBackup="true"
@@ -43,15 +48,79 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- NotificationListenerService for controlling media from streaming apps -->
+        <service
+            android:name=".audio.LocalMediaPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService"/>
+            </intent-filter>
+        </service>
+
+        <!-- MediaSessionCallback (Notification Listener) to read album art and intercept media controls -->
         <service
             android:name=".audio.MediaSessionCallback"
-            android:exported="true"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            android:label="Eqking Media Control"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- System Audio Session Receiver -->
+        <receiver
+            android:name=".audio.AudioSessionReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL" />
+                <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ─── Home Screen Widgets ──────────────────────────────────────── -->
+
+        <!-- 4x2 / resizable EQ Waveform Widget -->
+        <receiver
+            android:name=".widget.EqVisualizerWidget"
+            android:exported="true"
+            android:label="EQ Visualizer">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_eq_visualizer_info" />
+        </receiver>
+
+        <!-- 2x1 Mini EQ Widget -->
+        <receiver
+            android:name=".widget.MiniEqWidget"
+            android:exported="true"
+            android:label="Mini EQ">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_mini_eq_info" />
+        </receiver>
+
+        <!-- 4x2 Now Playing Widget with media controls -->
+        <receiver
+            android:name=".widget.NowPlayingWidget"
+            android:exported="true"
+            android:label="Now Playing">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.geofelixprimesolution.eqking.widget.ACTION_PLAY_PAUSE" />
+                <action android:name="com.geofelixprimesolution.eqking.widget.ACTION_SKIP_NEXT" />
+                <action android:name="com.geofelixprimesolution.eqking.widget.ACTION_SKIP_PREV" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_now_playing_info" />
+        </receiver>
 
     </application>
 

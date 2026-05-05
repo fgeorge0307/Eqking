@@ -9,6 +9,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
+data class PlaylistItem(
+    val title: String,
+    val artist: String = ""
+)
+
 /**
  * Data class representing the current "Now Playing" state from any media app.
  */
@@ -28,7 +33,9 @@ data class NowPlayingInfo(
     val canSkipPrevious: Boolean = false,
     val canSeek: Boolean = false,
     val isShuffleEnabled: Boolean = false,
-    val repeatMode: Int = PlaybackState.STATE_NONE
+    val repeatMode: Int = PlaybackState.STATE_NONE,
+    val playlist: List<PlaylistItem> = emptyList(),
+    val currentPlaylistIndex: Int = -1
 )
 
 /**
@@ -44,6 +51,7 @@ object MediaPlaybackState {
     val nowPlaying: StateFlow<NowPlayingInfo> = _nowPlaying
 
     private var activeController: MediaController? = null
+    var isLocalActivity = false
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
@@ -83,6 +91,10 @@ object MediaPlaybackState {
         val playback = controller.playbackState
 
         val sourceApp = mapPackageToFriendlyName(controller.packageName)
+        if (controller.packageName != "com.geofelixprimesolution.eqking") {
+            isLocalActivity = false
+        }
+
         val actions = playback?.actions ?: 0L
 
         _nowPlaying.update { current ->
@@ -147,6 +159,10 @@ object MediaPlaybackState {
     }
 
     private fun clearState() {
+        // Unregister callback BEFORE nulling the controller reference.
+        // Failing to do this leaves the callback registered on the dead controller,
+        // which continues delivering ghost updates and overwrites the cleared state.
+        try { activeController?.unregisterCallback(controllerCallback) } catch (_: Exception) {}
         _nowPlaying.value = NowPlayingInfo()
         activeController = null
     }
@@ -154,36 +170,47 @@ object MediaPlaybackState {
     // --- Playback controls forwarded to the active media app ---
 
     fun play() {
-        activeController?.transportControls?.play()
+        if (isLocalActivity) LocalMediaController.togglePlayPause()
+        else activeController?.transportControls?.play()
     }
 
     fun pause() {
-        activeController?.transportControls?.pause()
+        if (isLocalActivity) LocalMediaController.togglePlayPause()
+        else activeController?.transportControls?.pause()
     }
 
     fun togglePlayPause() {
-        if (_nowPlaying.value.isPlaying) pause() else play()
+        if (isLocalActivity) LocalMediaController.togglePlayPause()
+        else if (_nowPlaying.value.isPlaying) pause() else play()
     }
 
     fun skipNext() {
-        activeController?.transportControls?.skipToNext()
+        if (isLocalActivity) LocalMediaController.skipNext()
+        else activeController?.transportControls?.skipToNext()
     }
 
     fun skipPrevious() {
-        activeController?.transportControls?.skipToPrevious()
+        if (isLocalActivity) LocalMediaController.skipPrevious()
+        else activeController?.transportControls?.skipToPrevious()
     }
 
     fun seekTo(positionMs: Long) {
-        activeController?.transportControls?.seekTo(positionMs)
+        if (isLocalActivity) LocalMediaController.seekTo(positionMs)
+        else activeController?.transportControls?.seekTo(positionMs)
+        
         _nowPlaying.update { it.copy(positionMs = positionMs, lastUpdateTimeMs = System.currentTimeMillis()) }
     }
 
     fun toggleShuffle() {
-        // Toggle via transport controls — not all apps support this
-        activeController?.transportControls?.let { controls ->
-            // Shuffle isn't directly toggleable; we cycle through
-            // This is best-effort since not all apps expose shuffle state
+        if (isLocalActivity) LocalMediaController.toggleShuffle()
+        else {
+            // Best-effort for remote apps (Custom actions natively)
+            activeController?.transportControls?.sendCustomAction("ACTION_TOGGLE_SHUFFLE", null)
         }
+    }
+
+    fun toggleRepeat() {
+        if (isLocalActivity) LocalMediaController.toggleRepeat()
     }
 
     /**
@@ -207,5 +234,64 @@ object MediaPlaybackState {
             "app.revanced.android.apps.youtube.music" -> "YouTube Music"
             else -> packageName.split(".").lastOrNull()?.replaceFirstChar { it.uppercase() } ?: "Unknown"
         }
+    }
+
+    fun forceLocalPlaybackActive() {
+        isLocalActivity = true
+        // Only interrupt an external controller if it is currently actively playing.
+        // Calling pause() on every metadata/state update would constantly mute Spotify
+        // while the user is using the Library tab.
+        if (activeController != null &&
+            activeController?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+        ) {
+            activeController?.transportControls?.pause()
+        }
+    }
+
+    fun updateFromLocalPlayer(
+        isPlaying: Boolean,
+        title: String,
+        artist: String,
+        album: String,
+        positionMs: Long,
+        durationMs: Long,
+        canSkipNext: Boolean,
+        canSkipPrevious: Boolean,
+        shuffleModeEnabled: Boolean = false,
+        repeatMode: Int = PlaybackState.STATE_NONE,
+        playlist: List<PlaylistItem> = emptyList(),
+        currentPlaylistIndex: Int = -1,
+        albumArtBitmap: Bitmap? = null
+    ) {
+        isLocalActivity = true
+        _nowPlaying.update { current ->
+            current.copy(
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = durationMs,
+                positionMs = positionMs,
+                isPlaying = isPlaying,
+                sourceApp = "Local Files",
+                hasActiveSession = true,
+                canSkipNext = canSkipNext,
+                canSkipPrevious = canSkipPrevious,
+                canSeek = durationMs > 0,
+                isShuffleEnabled = shuffleModeEnabled,
+                repeatMode = repeatMode,
+                playlist = playlist,
+                currentPlaylistIndex = currentPlaylistIndex,
+                lastUpdateTimeMs = System.currentTimeMillis(),
+                albumArt = albumArtBitmap ?: current.albumArt
+            )
+        }
+    }
+
+    /**
+     * Resets playback state to idle after a radio stream is explicitly stopped.
+     */
+    fun clearRadioState() {
+        isLocalActivity = false
+        _nowPlaying.value = NowPlayingInfo()
     }
 }

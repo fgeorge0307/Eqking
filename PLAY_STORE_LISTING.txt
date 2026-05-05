@@ -1,0 +1,35 @@
+# APP NAME
+Eqking: High-Res Audio Equalizer
+
+# SHORT DESCRIPTION
+Master your sound. 8-Band Liquid Equalizer, Master Gain, and 3D Spatial Audio.
+
+# FULL DESCRIPTION
+Welcome to the future of mobile audio. Eqking is a beautifully designed, audiophile-grade equalizer built to push your hardware to its absolute limits. Say goodbye to generic sliders and experience the fluid, interactive 8-band “Liquid EQ” that lets you literally feel your music.
+
+Whether you are listening through your internal phone speakers, standard earbuds, or premium Hi-Res Bluetooth headphones, Eqking dynamically adapts to your hardware to give you the perfect soundstage.
+
+👑 THE EQKING EXPERIENCE
+• **8-Band Liquid Waveform:** Shape your sound using a buttery-smooth, 165Hz physics-based curve. Draw your EQ with your finger and feel a satisfying haptic click when bands hit neutral.
+• **Global Audio Interception:** Eqking runs as an optimized background service, applying your custom EQ globally to Spotify, YouTube Music, Apple Music, and more.
+• **Master Gain Control:** Boost your phone’s maximum volume or cut the gain seamlessly with precise 1dB increments.
+• **3D Spatial Audio:** Instantly widen the soundstage. Our engine forces an immersive, simulated surround-sound effect that works on both headphones and internal phone speakers.
+
+🎧 INTELLIGENT HARDWARE DETECTION
+Stop guessing your audio quality. Eqking features an active Bluetooth scanner that instantly detects your connected device and displays the active audio codec and bitrate.
+• Supports LDAC (990 kbps)
+• Supports aptX HD & aptX Adaptive
+• Supports Samsung Scalable (SSC)
+• AAC & SBC fallbacks
+
+💾 YOUR SOUND, SAVED
+• Comes loaded with 6 master-crafted factory presets (Bass Boost, Pop, Acoustic, Rock, Electronic, Vocal).
+• Design your own custom wave, name it, and save it to your personal library to load instantly whenever your mood changes.
+
+🎨 A UI MASTERPIECE
+Designed with Google’s Material 3 Expressive guidelines, Eqking features a stunning dark aesthetic with neon gradients, dynamic shadows, and beautiful Josefin Sans typography.
+
+Take the crown. Download Eqking today and master your sound.
+
+# KEYWORDS (Tags)
+Equalizer, Audio, Bass Boost, DSP, Spatial Audio, 3D Sound, LDAC, aptX, Headphones, Music Player, Spotify EQ, Volume Booster, High-Res Audio.

@@ -8,10 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import com.geofelixprimesolution.eqking.audio.EqService
 import com.geofelixprimesolution.eqking.ui.theme.EqkingTheme
 import com.geofelixprimesolution.eqking.ui.dashboard.DashboardScreen
+import com.geofelixprimesolution.eqking.ui.onboarding.OnboardingScreen
+import com.geofelixprimesolution.eqking.ui.onboarding.isOnboardingComplete
 
 class MainActivity : ComponentActivity() {
 
@@ -26,6 +29,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        
+        // Enforce maximum display refresh rate (e.g., 120Hz/165Hz) for fluid Compose animations
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { maxMode ->
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = maxMode.modeId
+                }
+            }
+        }
 
         val permissionsToRequest = listOf(
             Manifest.permission.BLUETOOTH_CONNECT,
@@ -45,7 +57,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             EqkingTheme {
-                DashboardScreen()
+                // Track onboarding state reactively so transitioning to Dashboard
+                // after onboarding completes happens without a restart.
+                var onboardingDone by remember {
+                    mutableStateOf(isOnboardingComplete(this@MainActivity))
+                }
+
+                if (onboardingDone) {
+                    DashboardScreen()
+                } else {
+                    OnboardingScreen(
+                        onComplete = { onboardingDone = true }
+                    )
+                }
             }
         }
     }

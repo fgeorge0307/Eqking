@@ -9,6 +9,9 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +19,9 @@ import kotlinx.coroutines.flow.StateFlow
 data class ConnectedHeadphone(
     val name: String,
     val codec: String,
-    val isHiRes: Boolean
+    val sampleRate: String,
+    val isHiRes: Boolean,
+    val imageUrl: String? = null
 )
 
 class BluetoothDeviceScanner(private val context: Context) {
@@ -25,94 +30,247 @@ class BluetoothDeviceScanner(private val context: Context) {
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager?.adapter
 
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var a2dpProxy: BluetoothA2dp? = null
+
+    // When no Bluetooth headphones are connected, audio routes to the phone's internal DAC / speakers, 
+    // which natively processes Lossless PCM. We highlight this high-quality direct routing.
     private val _connectedDevice = MutableStateFlow(
-        ConnectedHeadphone("Phone Speaker", "SBC", false)
+        ConnectedHeadphone("Phone Speaker", "PCM Lossless", "24-bit / 48kHz", true)
     )
     val connectedDevice: StateFlow<ConnectedHeadphone> = _connectedDevice
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = evaluateAudioRoute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = evaluateAudioRoute()
+    }
 
     private val profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
             if (profile == BluetoothProfile.A2DP) {
-                checkA2dpDevices(proxy as? BluetoothA2dp)
+                a2dpProxy = proxy as? BluetoothA2dp
+                evaluateAudioRoute()
             }
         }
-
         override fun onServiceDisconnected(profile: Int) {
             if (profile == BluetoothProfile.A2DP) {
-                _connectedDevice.value = ConnectedHeadphone("Phone Speaker", "SBC", false)
+                a2dpProxy = null
+                evaluateAudioRoute()
             }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun startScanning() {
-        if (!hasBluetoothPermissions()) return
-
-        if (bluetoothAdapter?.isEnabled == true) {
+        // Always register for hardware device routing changes (Wired/USB/Speaker)
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+        
+        // Setup Bluetooth proxy if permitted
+        if (hasBluetoothPermissions() && bluetoothAdapter?.isEnabled == true) {
             bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
         }
+        evaluateAudioRoute()
     }
 
     @SuppressLint("MissingPermission")
-    private fun checkA2dpDevices(a2dp: BluetoothA2dp?) {
-        if (!hasBluetoothPermissions() || a2dp == null) return
-
-        val devices = a2dp.connectedDevices
-        if (!devices.isNullOrEmpty()) {
-            val device = devices.first()
-            val deviceName = device.name ?: "Unknown Headset"
+    private fun evaluateAudioRoute() {
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        
+        // Priority 1: Bluetooth A2DP
+        val btDevice = outputs.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        if (btDevice != null) {
+            val deviceName = if (hasBluetoothPermissions() && a2dpProxy != null && !a2dpProxy!!.connectedDevices.isNullOrEmpty()) {
+                a2dpProxy!!.connectedDevices.first().name ?: "Unknown Headset"
+            } else {
+                btDevice.productName?.toString().takeIf { !it.isNullOrBlank() } ?: "Bluetooth Audio"
+            }
             
-            // `getCodecStatus` is a hidden (@hide) API in Android. Since we cannot directly call it
-            // via standard SDK without reflection or system privileges, we use a robust heuristic 
-            // mapping. This is how third-party non-system apps typically handle codec UI.
             val codecInfo = getCodecInfoForDevice(deviceName)
-            
             _connectedDevice.value = ConnectedHeadphone(
                 name = deviceName,
-                codec = codecInfo.first,
-                isHiRes = codecInfo.second
+                codec = codecInfo.codec,
+                sampleRate = codecInfo.sampleRate,
+                isHiRes = codecInfo.isHiRes,
+                imageUrl = codecInfo.imageUrl
             )
-        } else {
-            _connectedDevice.value = ConnectedHeadphone("Phone Speaker", "SBC", false)
+            return
         }
+
+        // Priority 2: Wired/USB-C DAC
+        val wiredDevice = outputs.find { 
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || 
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || 
+            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+        if (wiredDevice != null) {
+            val isUsb = wiredDevice.type == AudioDeviceInfo.TYPE_USB_HEADSET || wiredDevice.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            val name = if (isUsb) "USB-C Audio DAC" else "Wired Headphones"
+            _connectedDevice.value = ConnectedHeadphone(name, "PCM Lossless", "24-bit / 192kHz", true)
+            return
+        }
+
+        // Fallback: Internal Speaker
+        _connectedDevice.value = ConnectedHeadphone("Phone Speaker", "PCM Lossless", "24-bit / 48kHz", true)
     }
 
-    private fun getCodecInfoForDevice(deviceName: String): Pair<String, Boolean> {
+    private data class CodecConfig(
+        val codec: String, 
+        val sampleRate: String, 
+        val isHiRes: Boolean, 
+        val imageUrl: String? = null
+    )
+
+    private fun getCodecInfoForDevice(deviceName: String): CodecConfig {
         val lowerName = deviceName.lowercase()
         return when {
-            // aptX HD
-            lowerName.contains("fiio") || lowerName.contains("btr") -> Pair("aptX HD", true)
-            lowerName.contains("pamu") || lowerName.contains("scroll") -> Pair("aptX HD", true)
-            lowerName.contains("shure") && lowerName.contains("aonic") -> Pair("aptX HD", true)
-            lowerName.contains("sonos") && lowerName.contains("ace") -> Pair("aptX HD", true)
+            // === APPLE ===
+            lowerName.contains("airpods max") -> CodecConfig(
+                codec = "AAC", sampleRate = "256 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/81jqUPkIVRL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("airpods pro") -> CodecConfig(
+                codec = "AAC", sampleRate = "256 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/61SUj2aKoEL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("airpods") -> CodecConfig(
+                codec = "AAC", sampleRate = "256 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/7120GgUKj3L._AC_SL1500_.jpg"
+            )
 
-            // aptX Adaptive
-            lowerName.contains("sennheiser") || lowerName.contains("momentum") -> Pair("aptX Adaptive", true)
-            lowerName.contains("bose") || lowerName.contains("quietcomfort") -> Pair("aptX Adaptive", true)
-            lowerName.contains("bowers") || lowerName.contains("px7") || lowerName.contains("px8") -> Pair("aptX Adaptive", true)
-            lowerName.contains("edifier") || lowerName.contains("neo") -> Pair("aptX Adaptive", true)
+            // B&O — require brand prefix to avoid false-matching generic "hx"/ "ex" etc.
+            lowerName.contains("b&o") && lowerName.contains("h95") ||
+            lowerName.contains("beoplay h95") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true,
+                imageUrl = "https://m.media-amazon.com/images/I/71Y-aK3n63L._AC_SL1500_.jpg"
+            )
+            (lowerName.contains("b&o") || lowerName.contains("beoplay")) && lowerName.contains("portal") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true,
+                imageUrl = "https://m.media-amazon.com/images/I/61r59r9DIfL._AC_SL1500_.jpg"
+            )
+            (lowerName.contains("b&o") || lowerName.contains("beoplay")) && lowerName.contains("hx") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true,
+                imageUrl = "https://m.media-amazon.com/images/I/71wLpW4Xw8L._AC_SL1500_.jpg"
+            )
+            (lowerName.contains("b&o") || lowerName.contains("beoplay")) && lowerName.contains("ex") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true,
+                imageUrl = "https://m.media-amazon.com/images/I/61T05lU6mPL._AC_SL1500_.jpg"
+            )
+            (lowerName.contains("b&o") || lowerName.contains("beoplay")) && lowerName.contains("eq") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true,
+                imageUrl = "https://m.media-amazon.com/images/I/61J2yH6eZcL._AC_SL1500_.jpg"
+            )
 
-            // aptX Standard
-            lowerName.contains("jabra") && lowerName.contains("elite") -> Pair("aptX", false)
-            
-            // LDAC
-            lowerName.contains("sony") || lowerName.contains("1000x") || lowerName.contains("wf-") || lowerName.contains("wh-") -> Pair("LDAC", true)
-            lowerName.contains("technics") || lowerName.contains("az60") || lowerName.contains("az80") -> Pair("LDAC", true)
+            // === BOWERS & WILKINS (B&W) ===
+            lowerName.contains("px8") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61nQo9xN6bL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("px7") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/71-3m5KjR8L._AC_SL1500_.jpg"
+            )
+            lowerName.contains("pi7") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/51d6tT7L9wL._AC_SL1500_.jpg"
+            )
 
-            // Samsung Scalable / Seamless
-            lowerName.contains("galaxy buds") -> Pair("SSC", false)
+            // === BOSE ===
+            lowerName.contains("quietcomfort ultra") && lowerName.contains("earbuds") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/51e36R+-s+L._AC_SL1500_.jpg"
+            )
+            lowerName.contains("quietcomfort ultra") || lowerName.contains("qc ultra") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/51bJVJAZE+L._AC_SL1500_.jpg"
+            )
+            lowerName.contains("quietcomfort 45") || lowerName.contains("qc45") -> CodecConfig(
+                codec = "AAC", sampleRate = "256 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/51JbsHSjx6L._AC_SL1500_.jpg"
+            )
+            lowerName.contains("bose 700") || lowerName.contains("nc 700") -> CodecConfig(
+                codec = "AAC", sampleRate = "256 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/51xsXTAxH8L._AC_SL1500_.jpg"
+            )
 
-            // AAC
-            lowerName.contains("airpods") || lowerName.contains("beats") -> Pair("AAC", false)
-            lowerName.contains("oneplus") || lowerName.contains("buds") -> Pair("AAC", false)
-            lowerName.contains("pixel buds") -> Pair("AAC", false)
+            // === GOOGLE ===
+            lowerName.contains("pixel buds pro") -> CodecConfig(
+                codec = "AAC", sampleRate = "320 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/61lF6+BXXjL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("pixel buds") -> CodecConfig(
+                codec = "AAC", sampleRate = "320 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/51N-3Yj1HPL._AC_SL1500_.jpg"
+            )
 
-            // Fallback
-            else -> Pair("AAC / SBC", false)
+            // === NOTHING ===
+            lowerName.contains("nothing ear (2)") || lowerName.contains("nothing ear 2") || lowerName.contains("ear (a)") || lowerName.matches(Regex(".*nothing ear.*")) -> CodecConfig(
+                codec = "LHDC / LDAC", sampleRate = "900 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61-d1c9+0xL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("nothing ear (1)") || lowerName.contains("ear (stick)") -> CodecConfig(
+                codec = "AAC", sampleRate = "320 kbps", isHiRes = false, 
+                imageUrl = "https://m.media-amazon.com/images/I/61H4eB2zHLL._AC_SL1500_.jpg"
+            )
+
+            // === KEF ===
+            lowerName.contains("mu7") || lowerName.contains("kef") -> CodecConfig(
+                codec = "aptX Adaptive", sampleRate = "420 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61jC8o-Z18L._AC_SL1500_.jpg"
+            )
+
+            // === SONOS ===
+            lowerName.contains("sonos ace") || lowerName.contains("sonos") -> CodecConfig(
+                codec = "aptX Lossless", sampleRate = "1.2 Mbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61vYfB8P-yL._AC_SL1500_.jpg"
+            )
+
+            // === SONY ===
+            lowerName.contains("wh-1000xm5") -> CodecConfig(
+                codec = "LDAC", sampleRate = "990 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/51aXvjzcukL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("wf-1000xm5") -> CodecConfig(
+                codec = "LDAC", sampleRate = "990 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61VIfxtJ2IL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("wh-1000xm4") -> CodecConfig(
+                codec = "LDAC", sampleRate = "990 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/71o8Q5XJS5L._AC_SL1500_.jpg"
+            )
+            lowerName.contains("wf-1000xm4") -> CodecConfig(
+                codec = "LDAC", sampleRate = "990 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/71Z1e3z55qL._AC_SL1500_.jpg"
+            )
+            lowerName.contains("linkbuds") -> CodecConfig(
+                codec = "LDAC", sampleRate = "990 kbps", isHiRes = true, 
+                imageUrl = "https://m.media-amazon.com/images/I/61-zK7aA9mL._AC_SL1500_.jpg"
+            )
+
+            // General Fallbacks
+            lowerName.contains("fiio") || lowerName.contains("btr") || lowerName.contains("pamu") -> CodecConfig("aptX HD", "576 kbps", true, "https://m.media-amazon.com/images/I/51bJVJAZE+L._AC_SL1500_.jpg")
+            lowerName.contains("momentum") || lowerName.contains("px7") || lowerName.contains("edifier") -> CodecConfig("aptX Adaptive", "420 kbps", true, "https://m.media-amazon.com/images/I/71o8Q5XJS5L._AC_SL1500_.jpg")
+            lowerName.contains("jabra") && lowerName.contains("elite") -> CodecConfig("aptX", "352 kbps", false, "https://m.media-amazon.com/images/I/61J2yH6eZcL._AC_SL1500_.jpg")
+            lowerName.contains("technics") || lowerName.contains("az60") -> CodecConfig("LDAC", "990 kbps", true, "https://m.media-amazon.com/images/I/61VIfxtJ2IL._AC_SL1500_.jpg")
+            lowerName.contains("galaxy buds") -> CodecConfig("SSC", "512 kbps", false, "https://m.media-amazon.com/images/I/51N-3Yj1HPL._AC_SL1500_.jpg")
+            lowerName.contains("beats") || lowerName.contains("oneplus") -> CodecConfig("AAC", "320 kbps", false, "https://m.media-amazon.com/images/I/61T05lU6mPL._AC_SL1500_.jpg")
+
+            else -> CodecConfig("AAC / SBC", "320 kbps", false, "https://m.media-amazon.com/images/I/71o8Q5XJS5L._AC_SL1500_.jpg")
         }
     }
 
-    fun stopScanning() {}
+    fun stopScanning() {
+        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        val proxy = a2dpProxy
+        if (proxy != null && bluetoothAdapter != null) {
+            try {
+                bluetoothAdapter.closeProfileProxy(BluetoothProfile.A2DP, proxy)
+            } catch (e: Exception) {
+                // Device may have disconnected already — safe to ignore
+            }
+            a2dpProxy = null
+        }
+    }
 
     private fun hasBluetoothPermissions(): Boolean {
         return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED

@@ -57,6 +57,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun togglePlayPause() = MediaPlaybackState.togglePlayPause()
+    fun toggleShuffle() = MediaPlaybackState.toggleShuffle()
+    fun toggleRepeat() = MediaPlaybackState.toggleRepeat()
     fun skipNext() = MediaPlaybackState.skipNext()
     fun skipPrevious() = MediaPlaybackState.skipPrevious()
     fun seekTo(positionMs: Long) {
@@ -75,7 +77,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun isNotificationListenerEnabled(): Boolean {
         val context = getApplication<Application>()
         val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
-        if (TextUtils.isEmpty(flat)) return false
+        if (flat.isNullOrEmpty()) return false
         val componentName = ComponentName(context, MediaSessionCallback::class.java).flattenToString()
         return flat.split(":").any { it == componentName }
     }

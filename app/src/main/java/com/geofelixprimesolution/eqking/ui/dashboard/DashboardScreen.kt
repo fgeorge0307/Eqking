@@ -1,11 +1,15 @@
 package com.geofelixprimesolution.eqking.ui.dashboard
 
+import android.content.Intent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,241 +39,457 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.geofelixprimesolution.eqking.R
+import com.geofelixprimesolution.eqking.data.EqProfile
+import com.geofelixprimesolution.eqking.ui.player.ExpandedPlayerSheet
+import com.geofelixprimesolution.eqking.ui.player.MusicPlayerViewModel
+import com.geofelixprimesolution.eqking.ui.player.NowPlayingCard
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Settings
+import com.geofelixprimesolution.eqking.ui.library.LibraryScreen
+import com.geofelixprimesolution.eqking.ui.radio.RadioScreen
+import com.geofelixprimesolution.eqking.ui.settings.SettingsSheet
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
-    viewModel: EqViewModel = viewModel()
+    viewModel: EqViewModel = viewModel(),
+    playerViewModel: MusicPlayerViewModel = viewModel()
 ) {
     val isSpatialAudioEnabled by viewModel.isSpatialAudioEnabled.collectAsState()
     val isSpatialAudioAvailable = viewModel.isSpatialAudioAvailable
     
     var showSaveDialog by remember { mutableStateOf(false) }
     var showLoadSheet by remember { mutableStateOf(false) }
+    var showExpandedPlayer by remember { mutableStateOf(false) }
     var newProfileName by remember { mutableStateOf("") }
     val savedProfiles by viewModel.savedProfiles.collectAsState()
     
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     
-    // We maintain a state for whether the user is actively dragging the EQ.
-    // When true, we disable the vertical scroll of the main container to prevent conflicting gestures.
     var isDraggingEq by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
+    var selectedTab by remember { mutableIntStateOf(0) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 8.dp
+            ) {
+                NavigationBarItem(
+                    icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = "Dashboard") },
+                    label = { Text("EQ Dash", fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal) },
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationBarItem(
+                    icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = "Library") },
+                    label = { Text("Library", fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal) },
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationBarItem(
+                    icon = { Icon(Icons.Rounded.Radio, contentDescription = "Radio") },
+                    label = { Text("Radio", fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Normal) },
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationBarItem(
+                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+                    label = { Text("Settings", fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Normal) },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+
+            }
+        }
     ) { paddingValues ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .padding(top = 24.dp, start = 24.dp, end = 24.dp)
-                .verticalScroll(state = scrollState, enabled = !isDraggingEq),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        "Eqking", 
-                        style = MaterialTheme.typography.displayMedium,
-                        letterSpacing = (-1.5).sp,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        "Master your sound.",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                if (targetState > initialState) {
+                    (slideInHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> fullWidth } + fadeIn()) togetherWith
+                            (slideOutHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> -fullWidth } + fadeOut())
+                } else {
+                    (slideInHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> -fullWidth } + fadeIn()) togetherWith
+                            (slideOutHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> fullWidth } + fadeOut())
                 }
-                
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Logo",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
+            },
+            label = "TabTransition"
+        ) { targetTab ->
+            when (targetTab) {
+                0 -> {
+                    val isGlobalEqEnabled by viewModel.isGlobalEqEnabled.collectAsState()
+                    val isAutoEqEnabled by viewModel.isAutoEqEnabled.collectAsState()
+                    val isGraphicEqEnabled by viewModel.isGraphicEqEnabled.collectAsState()
 
-            Spacer(modifier = Modifier.height(32.dp))
-
-            DeviceCard(viewModel)
-
-            Spacer(modifier = Modifier.height(32.dp))
-            
-            FluidEqBox(
-                viewModel = viewModel, 
-                onDragStateChange = { dragging -> isDraggingEq = dragging }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-            
-            // Floating Presets
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(viewModel.factoryPresets) { preset ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { 
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                viewModel.loadFactoryPreset(preset) 
-                            }
+                            .fillMaxSize()
+                            .padding(paddingValues)
+                            .padding(top = 24.dp, start = 24.dp, end = 24.dp)
+                            .verticalScroll(state = scrollState, enabled = !isDraggingEq),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = preset.name,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Spatial Audio Playful Toggle
-            val spatialBgColor by animateColorAsState(
-                targetValue = if (isSpatialAudioEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                label = "spatialBg"
-            )
-            val spatialTextColor by animateColorAsState(
-                targetValue = if (isSpatialAudioEnabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                label = "spatialTxt"
-            )
-            
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .shadow(if (isSpatialAudioEnabled) 16.dp else 2.dp, RoundedCornerShape(28.dp), spotColor = MaterialTheme.colorScheme.primary)
-                    .background(spatialBgColor, RoundedCornerShape(28.dp))
-                    .clickable { 
-                        if(isSpatialAudioAvailable) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.toggleSpatialAudio(!isSpatialAudioEnabled) 
+                        // Top Header with Master Power Switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    "Eqking", 
+                                    style = MaterialTheme.typography.displayMedium,
+                                    letterSpacing = (-0.5).sp,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    "Master your sound.",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                                )
+                            }
+                            
+                            Switch(
+                                checked = isGlobalEqEnabled,
+                                onCheckedChange = { 
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.toggleGlobalEq(it) 
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                )
+                            )
                         }
-                    }
-                    .padding(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = null,
-                        tint = spatialTextColor,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column {
-                        Text(
-                            "Spatial Audio", 
-                            style = MaterialTheme.typography.titleLarge, 
-                            color = spatialTextColor
-                        )
-                        Text(
-                            "3D Surround Simulation", 
-                            style = MaterialTheme.typography.bodyMedium, 
-                            color = spatialTextColor.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-                // Custom toggle indicator
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .background(
-                            if (isSpatialAudioEnabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surfaceVariant, 
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSpatialAudioEnabled) {
-                        Box(modifier = Modifier.size(16.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                    }
-                }
-            }
 
-            Spacer(modifier = Modifier.height(48.dp))
+                        Spacer(modifier = Modifier.height(24.dp))
+                        
+                        NowPlayingCard(
+                            playerViewModel = playerViewModel,
+                            onExpandClick = { showExpandedPlayer = true }
+                        )
 
-            // Custom Floating Action Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp)
-                    .shadow(16.dp, RoundedCornerShape(100.dp))
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(100.dp))
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = { 
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showLoadSheet = true 
-                    },
-                    modifier = Modifier.weight(1f).height(56.dp)
-                ) {
-                    Text("My Presets", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        // AutoEq Section (Device Tuning)
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("AutoEq", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Switch(
+                                        checked = isAutoEqEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleAutoEq(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled
+                                    )
+                                }
+                                
+                                AnimatedVisibility(visible = isAutoEqEnabled && isGlobalEqEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        DeviceCard(viewModel)
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Text(
+                                            text = "OEM Signature Sounds",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(bottom = 8.dp)
+                                        )
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(viewModel.oemPresets) { preset ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { 
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            viewModel.loadFactoryPreset(preset) 
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = preset.name,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Graphic Equalizer Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("Graphic Equalizer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Switch(
+                                        checked = isGraphicEqEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleGraphicEq(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled
+                                    )
+                                }
+                                
+                                AnimatedVisibility(visible = isGraphicEqEnabled && isGlobalEqEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        FluidEqBox(
+                                            viewModel = viewModel,
+                                            onDragStateChange = { isDragging -> isDraggingEq = isDragging }
+                                        )
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton(onClick = { showLoadSheet = true }) {
+                                                Text("My Presets")
+                                            }
+                                            TextButton(onClick = { showSaveDialog = true }) {
+                                                Text("Save Current")
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = "Classic Targets",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(bottom = 8.dp)
+                                        )
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(viewModel.factoryPresets) { preset ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surface,
+                                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { 
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            viewModel.loadFactoryPreset(preset) 
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = preset.name,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Spatial Audio Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text("Spatial Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                            Text("3D Surround Simulation", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Switch(
+                                        checked = isSpatialAudioEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled && isSpatialAudioAvailable) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleSpatialAudio(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled && isSpatialAudioAvailable
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(32.dp))
+
+                        // PayPal Donation Button
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val intent = Intent(Intent.ACTION_VIEW, "https://www.paypal.com/donate?business=amassomago@gmail.com&item_name=Support+Eqking+Development".toUri())
+                                    context.startActivity(intent)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_paypal),
+                                    contentDescription = "PayPal Logo",
+                                    tint = Color.Unspecified, 
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    "Support the Developer", 
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(48.dp))
+                    }
                 }
-                
-                Button(
-                    onClick = { 
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showSaveDialog = true 
-                    },
-                    modifier = Modifier.weight(1f).height(56.dp),
-                    shape = RoundedCornerShape(100.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = MaterialTheme.colorScheme.onTertiary
-                    )
-                ) {
-                    Text("Save Wave", style = MaterialTheme.typography.titleMedium)
-                }
+                1 -> LibraryScreen(paddingValues)
+                2 -> RadioScreen(paddingValues)
+                3 -> com.geofelixprimesolution.eqking.ui.settings.SettingsFullScreen(paddingValues)
             }
+        }
+
+        // Expanded Player Sheet
+        if (showExpandedPlayer) {
+            ExpandedPlayerSheet(
+                playerViewModel = playerViewModel,
+                onDismiss = { showExpandedPlayer = false }
+            )
         }
 
         // Save Dialog
         if (showSaveDialog) {
+            var setAsStartup by remember { mutableStateOf(false) }
+            val currentStartup by viewModel.startupPresetName.collectAsState()
             AlertDialog(
                 onDismissRequest = { showSaveDialog = false },
                 title = { Text("Name Your Wave", style = MaterialTheme.typography.titleLarge) },
                 text = {
-                    OutlinedTextField(
-                        value = newProfileName,
-                        onValueChange = { newProfileName = it },
-                        label = { Text("Preset Name", style = MaterialTheme.typography.bodyMedium) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = newProfileName,
+                            onValueChange = { newProfileName = it },
+                            label = { Text("Preset Name", style = MaterialTheme.typography.bodyMedium) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { setAsStartup = !setAsStartup }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(
+                                checked = setAsStartup,
+                                onCheckedChange = { setAsStartup = it }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    "Set as Startup Preset",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "Auto-load this preset every time Eqking starts",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (currentStartup != null && currentStartup != newProfileName) {
+                            Text(
+                                "Current startup: \"$currentStartup\" — saving with this box checked will replace it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(
                         onClick = {
                             if (newProfileName.isNotBlank()) {
                                 viewModel.saveCurrentProfile(newProfileName)
+                                if (setAsStartup) viewModel.setStartupPreset(newProfileName)
                                 newProfileName = ""
+                                setAsStartup = false
                                 showSaveDialog = false
                             }
                         },
@@ -345,234 +565,6 @@ fun DashboardScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(48.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun DeviceCard(viewModel: EqViewModel) {
-    val connectedDevice by viewModel.connectedDevice.collectAsState()
-
-    val cardBrush = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.surface,
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-        )
-    )
-
-    Card(
-        shape = RoundedCornerShape(32.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        modifier = Modifier.fillMaxWidth().clickable { viewModel.scanBluetoothDevices() }
-    ) {
-        Row(
-            modifier = Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .background(MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.1f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (connectedDevice.name == "Phone Speaker") Icons.Rounded.Smartphone else Icons.Rounded.Headphones,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(20.dp))
-            Column {
-                Text(
-                    connectedDevice.name, 
-                    style = MaterialTheme.typography.titleLarge, 
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (connectedDevice.isHiRes) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiary,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = connectedDevice.codec, 
-                                color = MaterialTheme.colorScheme.onTertiary, 
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), 
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = connectedDevice.codec, 
-                                color = MaterialTheme.colorScheme.onSecondaryContainer, 
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FluidEqBox(viewModel: EqViewModel, onDragStateChange: (Boolean) -> Unit) {
-    val bands by viewModel.bands.collectAsState()
-    val haptic = LocalHapticFeedback.current
-    
-    val animatedBands = bands.map { target ->
-        val anim = animateFloatAsState(
-            targetValue = target,
-            animationSpec = spring(
-                dampingRatio = 0.6f, 
-                stiffness = Spring.StiffnessLow
-            ),
-            label = "eqBand"
-        )
-        anim.value
-    }
-
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = MaterialTheme.colorScheme.secondary
-
-    val lineBrush = Brush.horizontalGradient(
-        colors = listOf(primaryColor, secondaryColor, primaryColor)
-    )
-    
-    val fillBrush = Brush.verticalGradient(
-        colors = listOf(primaryColor.copy(alpha = 0.4f), Color.Transparent)
-    )
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp, start = 8.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Dynamic Waveform", 
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            TextButton(
-                onClick = { 
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    viewModel.resetToFlat() 
-                }
-            ) {
-                Text("Reset", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(280.dp)
-                .shadow(16.dp, RoundedCornerShape(48.dp), spotColor = primaryColor.copy(alpha = 0.2f))
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(48.dp))
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { onDragStateChange(true) },
-                        onDragEnd = { onDragStateChange(false) },
-                        onDragCancel = { onDragStateChange(false) }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        val horizontalPadding = 32.dp.toPx()
-                        val activeWidth = size.width - (horizontalPadding * 2)
-                        val bandWidth = activeWidth / (bands.size - 1)
-                        
-                        val touchX = change.position.x - horizontalPadding
-                        val index = (touchX / bandWidth).toInt().coerceIn(0, bands.size - 1)
-                        
-                        val verticalPadding = 32.dp.toPx()
-                        val activeHeight = size.height - (verticalPadding * 2)
-                        
-                        val oldHeight = bands[index]
-                        val newHeight = (oldHeight - (dragAmount.y / (activeHeight / 2f))).coerceIn(-1f, 1f)
-
-                        // Using absolute difference to avoid double-triggering haptic feedback rapidly
-                        if ((oldHeight < 0f && newHeight >= 0f) || (oldHeight > 0f && newHeight <= 0f)) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-
-                        viewModel.updateBand(index, newHeight)
-                    }
-                }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize().padding(32.dp)) {
-                val path = Path()
-                val fillPath = Path()
-                val stepX = size.width / (animatedBands.size - 1)
-                val centerY = size.height / 2f
-
-                animatedBands.forEachIndexed { index, value ->
-                    val x = index * stepX
-                    val y = centerY - (value * (size.height / 2f))
-
-                    if (index == 0) {
-                        path.moveTo(x, y)
-                        fillPath.moveTo(x, y)
-                    } else {
-                        val prevX = (index - 1) * stepX
-                        val prevY = centerY - (animatedBands[index - 1] * (size.height / 2f))
-                        
-                        val controlX1 = prevX + (x - prevX) / 2
-                        val controlX2 = prevX + (x - prevX) / 2
-                        path.cubicTo(controlX1, prevY, controlX2, y, x, y)
-                        fillPath.cubicTo(controlX1, prevY, controlX2, y, x, y)
-                    }
-                }
-
-                fillPath.lineTo(size.width, size.height)
-                fillPath.lineTo(0f, size.height)
-                fillPath.close()
-
-                drawLine(
-                    color = primaryColor.copy(alpha = 0.1f),
-                    start = Offset(0f, centerY),
-                    end = Offset(size.width, centerY),
-                    strokeWidth = 3.dp.toPx(),
-                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(20f, 20f), 0f)
-                )
-
-                drawPath(
-                    path = fillPath,
-                    brush = fillBrush
-                )
-
-                drawPath(
-                    path = path,
-                    brush = lineBrush,
-                    style = Stroke(
-                        width = 10.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                )
-
-                animatedBands.forEachIndexed { index, value ->
-                    val x = index * stepX
-                    val y = centerY - (value * (size.height / 2f))
-                    
-                    drawCircle(
-                        color = Color.White,
-                        radius = 14.dp.toPx(),
-                        center = Offset(x, y)
-                    )
-                    drawCircle(
-                        brush = lineBrush,
-                        radius = 8.dp.toPx(),
-                        center = Offset(x, y)
-                    )
                 }
             }
         }

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp"
+    android:background="@drawable/widget_background"
+    android:gravity="center_vertical">
+
+    <!-- EQ Icon + Label -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:layout_marginEnd="10dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="EQ"
+            android:textColor="#FFFFFFFF"
+            android:textSize="13sp"
+            android:fontFamily="sans-serif-black" />
+
+        <TextView
+            android:id="@+id/tv_mini_preset"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Flat"
+            android:textColor="#80FFFFFF"
+            android:textSize="9sp"
+            android:layout_marginTop="1dp" />
+    </LinearLayout>
+
+    <!-- Mini EQ Waveform (drawn by widget provider) -->
+    <ImageView
+        android:id="@+id/iv_mini_eq_waveform"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:scaleType="fitXY"
+        android:contentDescription="EQ Waveform" />
+
+    <!-- Open App Button -->
+    <ImageButton
+        android:id="@+id/btn_open_app"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:src="@drawable/ic_widget_equalizer"
+        android:tint="#FFFF7011"
+        android:background="@android:color/transparent"
+        android:contentDescription="Open Eqking"
+        android:layout_marginStart="8dp" />
+
+</LinearLayout>

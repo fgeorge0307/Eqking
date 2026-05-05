@@ -1,21 +1,34 @@
 # Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# ─── Keep line numbers for crash stack traces ───────────────────────────────
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# ─── Kotlin ─────────────────────────────────────────────────────────────────
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class kotlin.Metadata { *; }
+-dontwarn kotlin.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# ─── Room (Database entities, DAOs, and the Database class itself) ───────────
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    abstract *;
+}
+
+# ─── Android AudioFx (DynamicsProcessing, Equalizer, etc.) ──────────────────
+# These are system classes but keeping the reference here for clarity.
+-keep class android.media.audiofx.** { *; }
+
+# ─── Eqking Data classes (Room entities + data classes used in StateFlow) ────
+-keep class com.geofelixprimesolution.eqking.data.** { *; }
+-keep class com.geofelixprimesolution.eqking.audio.ConnectedHeadphone { *; }
+-keep class com.geofelixprimesolution.eqking.audio.AudioEngine$EffectChain { *; }
+
+# ─── Jetpack Compose ────────────────────────────────────────────────────────
+# R8 handles Compose automatically via the Compose compiler plugin;
+# no extra rules needed for standard Compose code.
+
+# ─── AndroidX Palette ───────────────────────────────────────────────────────
+-keep class androidx.palette.** { *; }
