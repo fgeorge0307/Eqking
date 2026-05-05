@@ -11,5 +11,7 @@ interface IAudioEffectsProvider {
     fun setGlobalEqEnabled(enabled: Boolean)
     fun setBassBoost(enabled: Boolean, strength: Short)
     fun setReverberation(enabled: Boolean, preset: Short)
+    fun setLimiter(enabled: Boolean, thresholdDb: Float)
+    fun setChannelBalance(balance: Float)
     fun release()
 }

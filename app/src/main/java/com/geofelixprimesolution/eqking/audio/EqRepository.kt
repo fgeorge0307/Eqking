@@ -26,6 +26,9 @@ object EqRepository {
     private const val KEY_BASS_STRENGTH = "bass_strength"
     private const val KEY_REVERB_ENABLED = "reverb_enabled"
     private const val KEY_REVERB_PRESET = "reverb_preset"
+    private const val KEY_LIMITER_ENABLED = "limiter_enabled"
+    private const val KEY_LIMITER_THRESHOLD = "limiter_threshold"
+    private const val KEY_CHANNEL_BALANCE = "channel_balance"
 
     private var prefs: SharedPreferences? = null
 
@@ -50,6 +53,9 @@ object EqRepository {
         _bassBoostStrength.value = prefs!!.getFloat(KEY_BASS_STRENGTH, 0f)
         _isReverbEnabled.value = prefs!!.getBoolean(KEY_REVERB_ENABLED, false)
         _reverbPreset.value = prefs!!.getInt(KEY_REVERB_PRESET, 0).toShort()
+        _isLimiterEnabled.value = prefs!!.getBoolean(KEY_LIMITER_ENABLED, false)
+        _limiterThreshold.value = prefs!!.getFloat(KEY_LIMITER_THRESHOLD, -6f)
+        _channelBalance.value = prefs!!.getFloat(KEY_CHANNEL_BALANCE, 0f)
     }
 
     // 8-Band Equalizer Values (-1f to 1f)
@@ -92,6 +98,15 @@ object EqRepository {
 
     private val _reverbPreset = MutableStateFlow<Short>(0)
     val reverbPreset: StateFlow<Short> = _reverbPreset
+
+    private val _isLimiterEnabled = MutableStateFlow(false)
+    val isLimiterEnabled: StateFlow<Boolean> = _isLimiterEnabled
+
+    private val _limiterThreshold = MutableStateFlow(-6f)
+    val limiterThreshold: StateFlow<Float> = _limiterThreshold
+
+    private val _channelBalance = MutableStateFlow(0f)
+    val channelBalance: StateFlow<Float> = _channelBalance
 
     fun updateBand(index: Int, value: Float) {
         val current = _bands.value.toMutableList()
@@ -165,5 +180,20 @@ object EqRepository {
     fun setReverbPreset(preset: Short) {
         _reverbPreset.value = preset
         prefs?.edit()?.putInt(KEY_REVERB_PRESET, preset.toInt())?.apply()
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        _isLimiterEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_LIMITER_ENABLED, enabled)?.apply()
+    }
+
+    fun setLimiterThreshold(threshold: Float) {
+        _limiterThreshold.value = threshold
+        prefs?.edit()?.putFloat(KEY_LIMITER_THRESHOLD, threshold)?.apply()
+    }
+
+    fun setChannelBalance(balance: Float) {
+        _channelBalance.value = balance
+        prefs?.edit()?.putFloat(KEY_CHANNEL_BALANCE, balance)?.apply()
     }
 }

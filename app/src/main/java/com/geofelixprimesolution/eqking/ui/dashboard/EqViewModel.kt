@@ -30,6 +30,9 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     val bassBoostStrength: StateFlow<Float> = EqRepository.bassBoostStrength
     val isReverbEnabled: StateFlow<Boolean> = EqRepository.isReverbEnabled
     val reverbPreset: StateFlow<Short> = EqRepository.reverbPreset
+    val isLimiterEnabled: StateFlow<Boolean> = EqRepository.isLimiterEnabled
+    val limiterThreshold: StateFlow<Float> = EqRepository.limiterThreshold
+    val channelBalance: StateFlow<Float> = EqRepository.channelBalance
 
     // We assume it's true to allow UI interaction; the engine does the hardware verification under the hood.
     val isSpatialAudioAvailable = true
@@ -142,6 +145,18 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateReverbPreset(preset: Short) {
         EqRepository.setReverbPreset(preset)
+    }
+
+    fun toggleLimiter(enabled: Boolean) {
+        EqRepository.setLimiterEnabled(enabled)
+    }
+
+    fun updateLimiterThreshold(threshold: Float) {
+        EqRepository.setLimiterThreshold(threshold)
+    }
+
+    fun updateChannelBalance(balance: Float) {
+        EqRepository.setChannelBalance(balance)
     }
 
     fun resetToFlat() {

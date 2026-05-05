@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -147,6 +149,9 @@ fun DashboardScreen(
                     val bassBoostStrength by viewModel.bassBoostStrength.collectAsState()
                     val isReverbEnabled by viewModel.isReverbEnabled.collectAsState()
                     val reverbPreset by viewModel.reverbPreset.collectAsState()
+                    val isLimiterEnabled by viewModel.isLimiterEnabled.collectAsState()
+                    val limiterThreshold by viewModel.limiterThreshold.collectAsState()
+                    val channelBalance by viewModel.channelBalance.collectAsState()
 
                     Column(
                         modifier = Modifier
@@ -505,6 +510,97 @@ fun DashboardScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Limiter Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("Limiter", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Switch(
+                                        checked = isLimiterEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleLimiter(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled
+                                    )
+                                }
+                                
+                                AnimatedVisibility(visible = isLimiterEnabled && isGlobalEqEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Text(
+                                            text = "Threshold: ${limiterThreshold.toInt()} dB",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(bottom = 8.dp)
+                                        )
+                                        Slider(
+                                            value = limiterThreshold,
+                                            onValueChange = { viewModel.updateLimiterThreshold(it) },
+                                            valueRange = -30f..0f,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Channel Balance Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("Channel Balance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.height(16.dp))
+                                val balanceLabel = when {
+                                    channelBalance < -0.05f -> "Left: ${(channelBalance * -100).toInt()}%"
+                                    channelBalance > 0.05f -> "Right: ${(channelBalance * 100).toInt()}%"
+                                    else -> "Center"
+                                }
+                                Text(
+                                    text = balanceLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                                Slider(
+                                    value = channelBalance,
+                                    onValueChange = { viewModel.updateChannelBalance(it) },
+                                    valueRange = -1f..1f,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
 

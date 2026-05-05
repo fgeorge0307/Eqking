@@ -83,6 +83,20 @@ class EqService : Service() {
         }
 
         serviceScope.launch {
+            combine(EqRepository.isLimiterEnabled, EqRepository.limiterThreshold) { enabled, threshold ->
+                Pair(enabled, threshold)
+            }.collectLatest { (enabled, threshold) ->
+                audioEngine?.setLimiter(enabled, threshold)
+            }
+        }
+
+        serviceScope.launch {
+            EqRepository.channelBalance.collectLatest { balance ->
+                audioEngine?.setChannelBalance(balance)
+            }
+        }
+
+        serviceScope.launch {
             EqRepository.masterGain.collectLatest { gain ->
                 // Convert -1f..1f to -15dB..+15dB
                 audioEngine?.setMasterGain(gain * 15f)

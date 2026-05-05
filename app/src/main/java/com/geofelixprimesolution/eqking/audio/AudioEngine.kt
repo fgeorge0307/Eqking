@@ -34,6 +34,9 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     private var currentBassStrength: Short = 0
     private var currentReverbEnabled = false
     private var currentReverbPreset: Short = PresetReverb.PRESET_NONE
+    private var currentLimiterEnabled = false
+    private var currentLimiterThresholdDb = -6f
+    private var currentChannelBalance = 0f
 
     data class EffectChain(
         val sessionId: Int,
@@ -90,18 +93,32 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
             Log.e("Eqking", "Failed to bind Virtualizer to session $sessionId", e)
         }
 
-        // 3. EQ: Try DynamicsProcessing first (High-Res 8-band)
+        // 3. EQ & Limiter & Balance: DynamicsProcessing (High-Res 8-band, Stereo)
         var dynamicsSuccess = false
         try {
             val eq = DynamicsProcessing.Eq(true, true, bandCount)
             for (i in 0 until bandCount) {
                 eq.setBand(i, DynamicsProcessing.EqBand(true, bandFrequencies[i], currentBands[i]))
             }
+            // channelCount = 2, limiterInUse = true
             val configBuilder = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                1, true, bandCount, false, 0, false, 0, false
+                2, true, bandCount, false, 0, false, 0, true
             )
+            // Apply EQ to both Left and Right channels
             configBuilder.setPreEqByChannelIndex(0, eq)
+            configBuilder.setPreEqByChannelIndex(1, eq)
+            
+            // Build initial limiters for Left and Right channels
+            val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
+            val leftLimiter = DynamicsProcessing.Limiter(
+                currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
+            )
+            val rightLimiter = DynamicsProcessing.Limiter(
+                currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
+            )
+            configBuilder.setLimiterByChannelIndex(0, leftLimiter)
+            configBuilder.setLimiterByChannelIndex(1, rightLimiter)
 
             chain.dynamicsProcessing = DynamicsProcessing(0, sessionId, configBuilder.build()).apply {
                 enabled = isGlobalEqEnabled
@@ -252,6 +269,47 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         }
     }
 
+    override fun setLimiter(enabled: Boolean, thresholdDb: Float) {
+        currentLimiterEnabled = enabled
+        currentLimiterThresholdDb = thresholdDb
+        updateDynamicsLimiters()
+    }
+
+    override fun setChannelBalance(balance: Float) {
+        currentChannelBalance = balance
+        updateDynamicsLimiters()
+    }
+
+    private fun getLeftRightPostGain(balance: Float): Pair<Float, Float> {
+        // balance is -1.0 (Left) to 1.0 (Right)
+        // We attenuate the opposite channel
+        // Max attenuation is -60dB to practically mute
+        val leftGainDb = if (balance > 0f) balance * -60f else 0f
+        val rightGainDb = if (balance < 0f) -balance * -60f else 0f
+        return Pair(leftGainDb, rightGainDb)
+    }
+
+    private fun updateDynamicsLimiters() {
+        val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
+        activeSessions.values.forEach { chain ->
+            chain.dynamicsProcessing?.let { dsp ->
+                try {
+                    val leftLimiter = DynamicsProcessing.Limiter(
+                        currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
+                    )
+                    val rightLimiter = DynamicsProcessing.Limiter(
+                        currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
+                    )
+                    dsp.setLimiterAllChannelsTo(leftLimiter) // Fallback if stereo fails
+                    dsp.setLimiterByChannelIndex(0, leftLimiter)
+                    dsp.setLimiterByChannelIndex(1, rightLimiter)
+                } catch (e: Exception) {
+                    Log.e("Eqking", "Failed to apply Limiter/Balance", e)
+                }
+            }
+        }
+    }
+
     private fun applyCurrentStateToChain(chain: EffectChain) {
         // Apply bands directly to THIS chain only — not all sessions
         for (i in 0 until bandCount) {
@@ -275,6 +333,22 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
                 } catch (e: Exception) { Log.e("Eqking", "Legacy EQ init-apply failed", e) }
             }
         }
+        
+        // Apply Limiter and Balance to THIS chain
+        chain.dynamicsProcessing?.let { dsp ->
+            try {
+                val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
+                val leftLimiter = DynamicsProcessing.Limiter(
+                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
+                )
+                val rightLimiter = DynamicsProcessing.Limiter(
+                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
+                )
+                dsp.setLimiterByChannelIndex(0, leftLimiter)
+                dsp.setLimiterByChannelIndex(1, rightLimiter)
+            } catch (e: Exception) { Log.e("Eqking", "DSP limiter init failed", e) }
+        }
+
         val targetGainMb = if (currentGainDb > 0) (currentGainDb * 100).roundToInt() else 0
         try { chain.enhancer?.setTargetGain(targetGainMb) } catch (e: Exception) {}
         
