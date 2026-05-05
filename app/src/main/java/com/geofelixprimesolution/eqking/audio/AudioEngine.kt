@@ -8,6 +8,8 @@ import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import android.media.audiofx.BassBoost
+import android.media.audiofx.PresetReverb
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -28,19 +30,27 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     private var currentGainDb = 0f
     private var currentSpatialEnabled = false
     private var isGlobalEqEnabled = true
+    private var currentBassEnabled = false
+    private var currentBassStrength: Short = 0
+    private var currentReverbEnabled = false
+    private var currentReverbPreset: Short = PresetReverb.PRESET_NONE
 
     data class EffectChain(
         val sessionId: Int,
         var dynamicsProcessing: DynamicsProcessing? = null,
         var legacyEqualizer: Equalizer? = null,
         var enhancer: LoudnessEnhancer? = null,
-        var virtualizer: Virtualizer? = null
+        var virtualizer: Virtualizer? = null,
+        var bassBoost: BassBoost? = null,
+        var reverb: PresetReverb? = null
     ) {
         fun release() {
             try { dynamicsProcessing?.release() } catch (e: Exception) {}
             try { legacyEqualizer?.release() } catch (e: Exception) {}
             try { enhancer?.release() } catch (e: Exception) {}
             try { virtualizer?.release() } catch (e: Exception) {}
+            try { bassBoost?.release() } catch (e: Exception) {}
+            try { reverb?.release() } catch (e: Exception) {}
         }
     }
 
@@ -110,6 +120,26 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
             } catch (e: Exception) {
                 Log.e("Eqking", "Legacy Equalizer blocked on session $sessionId.")
             }
+        }
+
+        // 5. Bass Boost
+        try {
+            chain.bassBoost = BassBoost(0, sessionId).apply {
+                enabled = isGlobalEqEnabled && currentBassEnabled
+                setStrength(currentBassStrength)
+            }
+        } catch (e: Exception) {
+            Log.e("Eqking", "Failed to bind BassBoost to session $sessionId", e)
+        }
+
+        // 6. Reverberation
+        try {
+            chain.reverb = PresetReverb(0, sessionId).apply {
+                enabled = isGlobalEqEnabled && currentReverbEnabled
+                preset = currentReverbPreset
+            }
+        } catch (e: Exception) {
+            Log.e("Eqking", "Failed to bind PresetReverb to session $sessionId", e)
         }
 
         activeSessions[sessionId] = chain
@@ -192,6 +222,36 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         }
     }
 
+    override fun setBassBoost(enabled: Boolean, strength: Short) {
+        currentBassEnabled = enabled
+        currentBassStrength = strength
+        activeSessions.values.forEach { chain ->
+            try {
+                chain.bassBoost?.enabled = isGlobalEqEnabled && enabled
+                if (enabled) {
+                    chain.bassBoost?.setStrength(strength)
+                }
+            } catch (e: Exception) {
+                Log.e("Eqking", "Failed to apply BassBoost", e)
+            }
+        }
+    }
+
+    override fun setReverberation(enabled: Boolean, preset: Short) {
+        currentReverbEnabled = enabled
+        currentReverbPreset = preset
+        activeSessions.values.forEach { chain ->
+            try {
+                chain.reverb?.enabled = isGlobalEqEnabled && enabled
+                if (enabled) {
+                    chain.reverb?.preset = preset
+                }
+            } catch (e: Exception) {
+                Log.e("Eqking", "Failed to apply PresetReverb", e)
+            }
+        }
+    }
+
     private fun applyCurrentStateToChain(chain: EffectChain) {
         // Apply bands directly to THIS chain only — not all sessions
         for (i in 0 until bandCount) {
@@ -225,6 +285,16 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
                 chain.virtualizer?.setStrength(1000.toShort())
             }
         } catch (e: Exception) {}
+        
+        try {
+            chain.bassBoost?.enabled = isGlobalEqEnabled && currentBassEnabled
+            chain.bassBoost?.setStrength(currentBassStrength)
+        } catch (e: Exception) {}
+        
+        try {
+            chain.reverb?.enabled = isGlobalEqEnabled && currentReverbEnabled
+            chain.reverb?.preset = currentReverbPreset
+        } catch (e: Exception) {}
     }
 
     private fun mapEightBandToHardwareBand(uiBandIndex: Int, hardwareBands: Int): Int {
@@ -249,6 +319,8 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
             try { chain.legacyEqualizer?.enabled = enabled } catch (e: Exception) {}
             try { chain.enhancer?.enabled = enabled } catch (e: Exception) {}
             try { chain.virtualizer?.enabled = if (enabled) currentSpatialEnabled else false } catch (e: Exception) {}
+            try { chain.bassBoost?.enabled = if (enabled) currentBassEnabled else false } catch (e: Exception) {}
+            try { chain.reverb?.enabled = if (enabled) currentReverbEnabled else false } catch (e: Exception) {}
         }
     }
 

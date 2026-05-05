@@ -9,5 +9,7 @@ interface IAudioEffectsProvider {
     fun isSpatializerAvailable(): Boolean
     fun isSpatializerEnabled(): Boolean
     fun setGlobalEqEnabled(enabled: Boolean)
+    fun setBassBoost(enabled: Boolean, strength: Short)
+    fun setReverberation(enabled: Boolean, preset: Short)
     fun release()
 }

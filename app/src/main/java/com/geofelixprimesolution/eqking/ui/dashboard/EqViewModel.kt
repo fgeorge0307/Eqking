@@ -26,6 +26,10 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     val isGlobalEqEnabled: StateFlow<Boolean> = EqRepository.isGlobalEqEnabled
     val isAutoEqEnabled: StateFlow<Boolean> = EqRepository.isAutoEqEnabled
     val isGraphicEqEnabled: StateFlow<Boolean> = EqRepository.isGraphicEqEnabled
+    val isBassTunerEnabled: StateFlow<Boolean> = EqRepository.isBassTunerEnabled
+    val bassBoostStrength: StateFlow<Float> = EqRepository.bassBoostStrength
+    val isReverbEnabled: StateFlow<Boolean> = EqRepository.isReverbEnabled
+    val reverbPreset: StateFlow<Short> = EqRepository.reverbPreset
 
     // We assume it's true to allow UI interaction; the engine does the hardware verification under the hood.
     val isSpatialAudioAvailable = true
@@ -122,6 +126,22 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleGraphicEq(enabled: Boolean) {
         EqRepository.setGraphicEqEnabled(enabled)
+    }
+
+    fun toggleBassTuner(enabled: Boolean) {
+        EqRepository.setBassTunerEnabled(enabled)
+    }
+
+    fun updateBassStrength(strength: Float) {
+        EqRepository.setBassBoostStrength(strength)
+    }
+
+    fun toggleReverb(enabled: Boolean) {
+        EqRepository.setReverbEnabled(enabled)
+    }
+
+    fun updateReverbPreset(preset: Short) {
+        EqRepository.setReverbPreset(preset)
     }
 
     fun resetToFlat() {

@@ -22,6 +22,10 @@ object EqRepository {
     private const val KEY_GLOBAL_EQ = "global_eq_enabled"
     private const val KEY_AUTO_EQ = "auto_eq_enabled"
     private const val KEY_GRAPHIC_EQ = "graphic_eq_enabled"
+    private const val KEY_BASS_ENABLED = "bass_enabled"
+    private const val KEY_BASS_STRENGTH = "bass_strength"
+    private const val KEY_REVERB_ENABLED = "reverb_enabled"
+    private const val KEY_REVERB_PRESET = "reverb_preset"
 
     private var prefs: SharedPreferences? = null
 
@@ -42,6 +46,10 @@ object EqRepository {
         _isGlobalEqEnabled.value = prefs!!.getBoolean(KEY_GLOBAL_EQ, true)
         _isAutoEqEnabled.value = prefs!!.getBoolean(KEY_AUTO_EQ, false)
         _isGraphicEqEnabled.value = prefs!!.getBoolean(KEY_GRAPHIC_EQ, false)
+        _isBassTunerEnabled.value = prefs!!.getBoolean(KEY_BASS_ENABLED, false)
+        _bassBoostStrength.value = prefs!!.getFloat(KEY_BASS_STRENGTH, 0f)
+        _isReverbEnabled.value = prefs!!.getBoolean(KEY_REVERB_ENABLED, false)
+        _reverbPreset.value = prefs!!.getInt(KEY_REVERB_PRESET, 0).toShort()
     }
 
     // 8-Band Equalizer Values (-1f to 1f)
@@ -72,6 +80,18 @@ object EqRepository {
 
     private val _isGraphicEqEnabled = MutableStateFlow(false)
     val isGraphicEqEnabled: StateFlow<Boolean> = _isGraphicEqEnabled
+
+    private val _isBassTunerEnabled = MutableStateFlow(false)
+    val isBassTunerEnabled: StateFlow<Boolean> = _isBassTunerEnabled
+
+    private val _bassBoostStrength = MutableStateFlow(0f)
+    val bassBoostStrength: StateFlow<Float> = _bassBoostStrength
+
+    private val _isReverbEnabled = MutableStateFlow(false)
+    val isReverbEnabled: StateFlow<Boolean> = _isReverbEnabled
+
+    private val _reverbPreset = MutableStateFlow<Short>(0)
+    val reverbPreset: StateFlow<Short> = _reverbPreset
 
     fun updateBand(index: Int, value: Float) {
         val current = _bands.value.toMutableList()
@@ -125,5 +145,25 @@ object EqRepository {
     fun setGraphicEqEnabled(enabled: Boolean) {
         _isGraphicEqEnabled.value = enabled
         prefs?.edit()?.putBoolean(KEY_GRAPHIC_EQ, enabled)?.apply()
+    }
+
+    fun setBassTunerEnabled(enabled: Boolean) {
+        _isBassTunerEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BASS_ENABLED, enabled)?.apply()
+    }
+
+    fun setBassBoostStrength(strength: Float) {
+        _bassBoostStrength.value = strength
+        prefs?.edit()?.putFloat(KEY_BASS_STRENGTH, strength)?.apply()
+    }
+
+    fun setReverbEnabled(enabled: Boolean) {
+        _isReverbEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_REVERB_ENABLED, enabled)?.apply()
+    }
+
+    fun setReverbPreset(preset: Short) {
+        _reverbPreset.value = preset
+        prefs?.edit()?.putInt(KEY_REVERB_PRESET, preset.toInt())?.apply()
     }
 }

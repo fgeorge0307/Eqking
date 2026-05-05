@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -62,6 +63,22 @@ class EqService : Service() {
         serviceScope.launch {
             EqRepository.isGlobalEqEnabled.collectLatest { enabled ->
                 audioEngine?.setGlobalEqEnabled(enabled)
+            }
+        }
+
+        serviceScope.launch {
+            combine(EqRepository.isBassTunerEnabled, EqRepository.bassBoostStrength) { enabled, strength ->
+                Pair(enabled, strength)
+            }.collectLatest { (enabled, strength) ->
+                audioEngine?.setBassBoost(enabled, (strength * 1000).toInt().toShort())
+            }
+        }
+
+        serviceScope.launch {
+            combine(EqRepository.isReverbEnabled, EqRepository.reverbPreset) { enabled, preset ->
+                Pair(enabled, preset)
+            }.collectLatest { (enabled, preset) ->
+                audioEngine?.setReverberation(enabled, preset)
             }
         }
 

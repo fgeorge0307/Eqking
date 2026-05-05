@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -141,6 +143,10 @@ fun DashboardScreen(
                     val isGlobalEqEnabled by viewModel.isGlobalEqEnabled.collectAsState()
                     val isAutoEqEnabled by viewModel.isAutoEqEnabled.collectAsState()
                     val isGraphicEqEnabled by viewModel.isGraphicEqEnabled.collectAsState()
+                    val isBassTunerEnabled by viewModel.isBassTunerEnabled.collectAsState()
+                    val bassBoostStrength by viewModel.bassBoostStrength.collectAsState()
+                    val isReverbEnabled by viewModel.isReverbEnabled.collectAsState()
+                    val reverbPreset by viewModel.reverbPreset.collectAsState()
 
                     Column(
                         modifier = Modifier
@@ -373,6 +379,131 @@ fun DashboardScreen(
                                         },
                                         enabled = isGlobalEqEnabled && isSpatialAudioAvailable
                                     )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Bass Tuner Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Speaker, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("Bass Tuner", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Switch(
+                                        checked = isBassTunerEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleBassTuner(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled
+                                    )
+                                }
+                                
+                                AnimatedVisibility(visible = isBassTunerEnabled && isGlobalEqEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Text(
+                                            text = "Strength: ${(bassBoostStrength * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(bottom = 8.dp)
+                                        )
+                                        Slider(
+                                            value = bassBoostStrength,
+                                            onValueChange = { viewModel.updateBassStrength(it) },
+                                            valueRange = 0f..1f,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Reverberation Section
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Waves, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("Reverberation", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Switch(
+                                        checked = isReverbEnabled && isGlobalEqEnabled,
+                                        onCheckedChange = { 
+                                            if(isGlobalEqEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleReverb(it) 
+                                            }
+                                        },
+                                        enabled = isGlobalEqEnabled
+                                    )
+                                }
+                                
+                                AnimatedVisibility(visible = isReverbEnabled && isGlobalEqEnabled) {
+                                    Column {
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        val reverbOptions = listOf(
+                                            Pair("None", android.media.audiofx.PresetReverb.PRESET_NONE),
+                                            Pair("Small Room", android.media.audiofx.PresetReverb.PRESET_SMALLROOM),
+                                            Pair("Medium Room", android.media.audiofx.PresetReverb.PRESET_MEDIUMROOM),
+                                            Pair("Large Room", android.media.audiofx.PresetReverb.PRESET_LARGEROOM),
+                                            Pair("Medium Hall", android.media.audiofx.PresetReverb.PRESET_MEDIUMHALL),
+                                            Pair("Large Hall", android.media.audiofx.PresetReverb.PRESET_LARGEHALL),
+                                            Pair("Plate", android.media.audiofx.PresetReverb.PRESET_PLATE)
+                                        )
+                                        
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(reverbOptions) { (label, value) ->
+                                                val isSelected = reverbPreset == value
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { 
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            viewModel.updateReverbPreset(value) 
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
