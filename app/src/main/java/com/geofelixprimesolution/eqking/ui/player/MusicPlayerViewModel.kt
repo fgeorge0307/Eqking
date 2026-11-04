@@ -14,8 +14,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class MusicPlayerViewModel(application: Application) : AndroidViewModel(application) {
@@ -37,21 +37,27 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Smoothly interpolates the playback position between updates from the MediaSession.
-     * This prevents the seekbar from jumping only when the service sends updates.
+     * Smoothly interpolates the playback position between MediaSession updates.
+     * Emits at ~30 fps (33 ms interval) when a seekable track is actively playing so
+     * Compose state flows don't spam the main thread, while UI scrubbers interpolate
+     * with frame-locked `withFrameNanos` / `animateFloatAsState`.
      */
     private fun startPositionTracker() {
         viewModelScope.launch {
-            while (true) {
-                val state = nowPlaying.value
-                if (state.isPlaying && state.durationMs > 0) {
-                    val elapsed = System.currentTimeMillis() - state.lastUpdateTimeMs
-                    val interpolated = state.positionMs + (elapsed * state.playbackSpeed).toLong()
-                    _currentPositionMs.value = interpolated.coerceIn(0, state.durationMs)
+            nowPlaying.collectLatest { state ->
+                if (state.isPlaying && state.durationMs > 0L && !state.isLiveStream) {
+                    while (true) {
+                        val elapsed = System.currentTimeMillis() - state.lastUpdateTimeMs
+                        val interpolated = state.positionMs + (elapsed * state.playbackSpeed).toLong()
+                        val clamped = interpolated.coerceIn(0L, state.durationMs)
+                        if (kotlin.math.abs(clamped - _currentPositionMs.value) >= 25L) {
+                            _currentPositionMs.value = clamped
+                        }
+                        delay(33L)
+                    }
                 } else {
                     _currentPositionMs.value = state.positionMs
                 }
-                delay(200) // 5 updates/sec for smooth seekbar
             }
         }
     }
@@ -67,7 +73,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun checkListenerPermission() {
-        _isListenerEnabled.value = isNotificationListenerEnabled()
+        val enabled = isNotificationListenerEnabled()
+        _isListenerEnabled.value = enabled
+        if (enabled) {
+            MediaSessionCallback.refreshActiveSessions()
+        }
     }
 
     fun getListenerSettingsIntent(): Intent {

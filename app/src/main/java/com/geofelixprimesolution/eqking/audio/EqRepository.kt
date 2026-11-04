@@ -21,6 +21,8 @@ object EqRepository {
     private const val KEY_STARTUP_PRESET = "startup_preset_name"  // null = none pinned
     private const val KEY_GLOBAL_EQ = "global_eq_enabled"
     private const val KEY_AUTO_EQ = "auto_eq_enabled"
+    private const val KEY_THEME = "theme_preference"  // "system" | "dark" | "light"
+    private const val KEY_REFRESH_RATE = "refresh_rate_preference" // "120hz" | "185hz"
     private const val KEY_GRAPHIC_EQ = "graphic_eq_enabled"
     private const val KEY_BASS_ENABLED = "bass_enabled"
     private const val KEY_BASS_STRENGTH = "bass_strength"
@@ -48,7 +50,7 @@ object EqRepository {
         _startupPresetName.value = prefs!!.getString(KEY_STARTUP_PRESET, null)
         _isGlobalEqEnabled.value = prefs!!.getBoolean(KEY_GLOBAL_EQ, true)
         _isAutoEqEnabled.value = prefs!!.getBoolean(KEY_AUTO_EQ, false)
-        _isGraphicEqEnabled.value = prefs!!.getBoolean(KEY_GRAPHIC_EQ, false)
+        _isGraphicEqEnabled.value = prefs!!.getBoolean(KEY_GRAPHIC_EQ, true)
         _isBassTunerEnabled.value = prefs!!.getBoolean(KEY_BASS_ENABLED, false)
         _bassBoostStrength.value = prefs!!.getFloat(KEY_BASS_STRENGTH, 0f)
         _isReverbEnabled.value = prefs!!.getBoolean(KEY_REVERB_ENABLED, false)
@@ -56,6 +58,9 @@ object EqRepository {
         _isLimiterEnabled.value = prefs!!.getBoolean(KEY_LIMITER_ENABLED, false)
         _limiterThreshold.value = prefs!!.getFloat(KEY_LIMITER_THRESHOLD, -6f)
         _channelBalance.value = prefs!!.getFloat(KEY_CHANNEL_BALANCE, 0f)
+        _themePreference.value = prefs!!.getString(KEY_THEME, "system") ?: "system"
+        val rawRate = prefs!!.getString(KEY_REFRESH_RATE, "120hz") ?: "120hz"
+        _refreshRatePreference.value = if (rawRate == "185hz") "185hz" else "120hz"
     }
 
     // 8-Band Equalizer Values (-1f to 1f)
@@ -70,13 +75,21 @@ object EqRepository {
     private val _masterGain = MutableStateFlow(0f)
     val masterGain: StateFlow<Float> = _masterGain
 
-    // Used for external widgets
-    private val _activePresetName = MutableStateFlow("Flat / Custom")
+    // Used for external widgets and UI badge
+    private val _activePresetName = MutableStateFlow("Flat")
     val activePresetName: StateFlow<String> = _activePresetName
 
     // Name of the preset the user wants to auto-load every time the app starts (null = none)
     private val _startupPresetName = MutableStateFlow<String?>(null)
     val startupPresetName: StateFlow<String?> = _startupPresetName
+
+    // Theme preference: "system" | "dark" | "light"
+    private val _themePreference = MutableStateFlow("system")
+    val themePreference: StateFlow<String> = _themePreference
+
+    // Refresh rate preference: "120hz" (default) | "185hz" (max)
+    private val _refreshRatePreference = MutableStateFlow("120hz")
+    val refreshRatePreference: StateFlow<String> = _refreshRatePreference
 
     private val _isGlobalEqEnabled = MutableStateFlow(true)
     val isGlobalEqEnabled: StateFlow<Boolean> = _isGlobalEqEnabled
@@ -84,7 +97,7 @@ object EqRepository {
     private val _isAutoEqEnabled = MutableStateFlow(false)
     val isAutoEqEnabled: StateFlow<Boolean> = _isAutoEqEnabled
 
-    private val _isGraphicEqEnabled = MutableStateFlow(false)
+    private val _isGraphicEqEnabled = MutableStateFlow(true)
     val isGraphicEqEnabled: StateFlow<Boolean> = _isGraphicEqEnabled
 
     private val _isBassTunerEnabled = MutableStateFlow(false)
@@ -108,12 +121,25 @@ object EqRepository {
     private val _channelBalance = MutableStateFlow(0f)
     val channelBalance: StateFlow<Float> = _channelBalance
 
+    /**
+     * Updates the in-memory band value only — no disk write. Called on every drag sample
+     * (many times/sec), so persisting here would mean a SharedPreferences commit per frame.
+     * Call [persistBands] once the drag gesture ends to flush the final values to disk.
+     */
     fun updateBand(index: Int, value: Float) {
         val current = _bands.value.toMutableList()
         current[index] = value
         _bands.value = current
         _activePresetName.value = "Custom"
-        prefs?.edit()?.putFloat("$KEY_BAND_PREFIX$index", value)?.apply()
+    }
+
+    /** Flushes the current in-memory band values to disk. Call once per gesture, not per sample. */
+    fun persistBands() {
+        prefs?.edit()?.apply {
+            _bands.value.forEachIndexed { i, v -> putFloat("$KEY_BAND_PREFIX$i", v) }
+            putString(KEY_PRESET_NAME, _activePresetName.value)
+            apply()
+        }
     }
 
     fun setBands(newBands: List<Float>) {
@@ -144,7 +170,18 @@ object EqRepository {
         _startupPresetName.value = name
         prefs?.edit()?.putString(KEY_STARTUP_PRESET, name)?.apply()
     }
+    /** Persist the user's chosen theme preference. Values: "system", "dark", "light". */
+    fun setThemePreference(theme: String) {
+        _themePreference.value = theme
+        prefs?.edit()?.putString(KEY_THEME, theme)?.apply()
+    }
 
+    /** Persist the user's chosen refresh rate policy. Values: "120hz", "185hz". */
+    fun setRefreshRatePreference(policy: String) {
+        val normalized = if (policy == "185hz") "185hz" else "120hz"
+        _refreshRatePreference.value = normalized
+        prefs?.edit()?.putString(KEY_REFRESH_RATE, normalized)?.apply()
+    }
     fun getStartupPresetName(): String? = _startupPresetName.value
 
     fun setGlobalEqEnabled(enabled: Boolean) {

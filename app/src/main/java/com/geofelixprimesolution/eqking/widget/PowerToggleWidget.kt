@@ -21,6 +21,7 @@ class PowerToggleWidget : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             widgetId: Int
         ) {
+            EqRepository.init(context)
             val isGlobalEqEnabled = EqRepository.isGlobalEqEnabled.value
             val views = RemoteViews(context.packageName, R.layout.widget_power_toggle)
 
@@ -71,6 +72,7 @@ class PowerToggleWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_TOGGLE_POWER) {
+            EqRepository.init(context)
             val currentState = EqRepository.isGlobalEqEnabled.value
             EqRepository.setGlobalEqEnabled(!currentState)
             // Immediately notify all widgets to reflect the new state visually

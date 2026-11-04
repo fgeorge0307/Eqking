@@ -10,6 +10,7 @@ import com.geofelixprimesolution.eqking.data.EqDatabase
 import com.geofelixprimesolution.eqking.data.EqProfile
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -22,7 +23,10 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     val bands: StateFlow<List<Float>> = EqRepository.bands
     val isSpatialAudioEnabled: StateFlow<Boolean> = EqRepository.isSpatialAudioEnabled
     val masterGain: StateFlow<Float> = EqRepository.masterGain
+    val activePresetName: StateFlow<String> = EqRepository.activePresetName
     val startupPresetName: StateFlow<String?> = EqRepository.startupPresetName
+    val themePreference: StateFlow<String> = EqRepository.themePreference
+    val refreshRatePreference: StateFlow<String> = EqRepository.refreshRatePreference
     val isGlobalEqEnabled: StateFlow<Boolean> = EqRepository.isGlobalEqEnabled
     val isAutoEqEnabled: StateFlow<Boolean> = EqRepository.isAutoEqEnabled
     val isGraphicEqEnabled: StateFlow<Boolean> = EqRepository.isGraphicEqEnabled
@@ -43,7 +47,11 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
 
     // Expose connected Bluetooth Headphone state to the UI
     val connectedDevice: StateFlow<ConnectedHeadphone> = bluetoothScanner.connectedDevice
-        .stateIn(viewModelScope, SharingStarted.Lazily, ConnectedHeadphone("Phone Speaker", "AAC", "320 kbps", false, null))
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Lazily,
+            ConnectedHeadphone("Phone Speaker", "PCM Lossless", "24-bit / 48kHz", true, null)
+        )
 
     // ──────────────────────────────────────────────────────────────────────────
     // OEM Signature Sounds (Custom Targets for Premium Headphones)
@@ -72,11 +80,18 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        EqRepository.init(application)
         // Start scanning immediately and observe for OEM preset auto-switching
         bluetoothScanner.startScanning()
-        // Auto-switch to OEM Signature Presets based on detected Hardware Input/Output
+        // Auto-switch to OEM Signature Presets ONLY when AutoEq is enabled
         viewModelScope.launch {
-            bluetoothScanner.connectedDevice.collect { device ->
+            combine(
+                bluetoothScanner.connectedDevice,
+                EqRepository.isAutoEqEnabled
+            ) { device, autoEqEnabled ->
+                Pair(device, autoEqEnabled)
+            }.collect { (device, autoEqEnabled) ->
+                if (!autoEqEnabled) return@collect
                 val lowerName = device.name.lowercase()
                 
                 val matchingPreset = oemPresets.firstOrNull { preset ->
@@ -97,7 +112,7 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
                 if (matchingPreset != null) {
                     // Auto-load the detected signature EQ
                     loadFactoryPreset(matchingPreset)
-                } else if (device.name == "Internal Speaker") {
+                } else if (device.name == "Phone Speaker") {
                     // Provide a flat, clean pass-through for the hi-res internal speaker
                     resetToFlat()
                 }
@@ -108,6 +123,11 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     fun updateBand(index: Int, rawValue: Float) {
         val clampedValue = rawValue.coerceIn(-1f, 1f)
         EqRepository.updateBand(index, clampedValue)
+    }
+
+    /** Call once when a drag gesture on the EQ curve ends, to flush bands to disk. */
+    fun commitBandEdits() {
+        EqRepository.persistBands()
     }
 
     fun updateMasterGain(rawValue: Float) {
@@ -173,6 +193,16 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
     /** Pin or unpin a preset to auto-load on every cold start. */
     fun setStartupPreset(presetName: String?) {
         EqRepository.setStartupPreset(presetName)
+    }
+
+    /** Persist the user's chosen app theme. Values: "system", "dark", "light". */
+    fun setThemePreference(theme: String) {
+        EqRepository.setThemePreference(theme)
+    }
+
+    /** Persist the user's chosen refresh rate policy. Values: "120hz", "185hz". */
+    fun setRefreshRatePreference(policy: String) {
+        EqRepository.setRefreshRatePreference(policy)
     }
 
     // Room Database Operations

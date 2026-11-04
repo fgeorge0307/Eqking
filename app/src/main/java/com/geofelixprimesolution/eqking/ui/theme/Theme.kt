@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -71,6 +72,8 @@ fun EqkingTheme(
         else -> LightColors
     }
 
+    val (dynamicTypography, dynamicFontScale) = rememberDynamicTypography()
+
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -81,9 +84,11 @@ fun EqkingTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalDynamicFontScale provides dynamicFontScale) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = dynamicTypography,
+            content = content
+        )
+    }
 }

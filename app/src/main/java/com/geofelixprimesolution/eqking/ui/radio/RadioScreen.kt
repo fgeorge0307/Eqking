@@ -36,6 +36,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.geofelixprimesolution.eqking.ui.theme.dynamicSp
+import com.geofelixprimesolution.eqking.ui.theme.pressScale
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -57,6 +61,7 @@ fun RadioScreen(
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     LaunchedEffect(Unit) {
         viewModel.voteEvent.collect { msg ->
@@ -82,7 +87,9 @@ fun RadioScreen(
         Column(modifier = Modifier.fillMaxSize()) {
 
             // ── Hero Header ──────────────────────────────────────────────────
-            RadioHeroHeader()
+            if (!isLandscape) {
+                RadioHeroHeader()
+            }
 
             // ── Search Bar ───────────────────────────────────────────────────
             OutlinedTextField(
@@ -127,13 +134,12 @@ fun RadioScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(RadioViewModel.GENRES) { genre ->
+                items(
+                    items = RadioViewModel.GENRES,
+                    key = { it },
+                    contentType = { "genre_chip" }
+                ) { genre ->
                     val selected = genre == selectedGenre
-                    val chipScale by animateFloatAsState(
-                        targetValue = if (selected) 1.05f else 1f,
-                        animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium),
-                        label = "chipScale"
-                    )
                     FilterChip(
                         selected = selected,
                         onClick = {
@@ -147,9 +153,6 @@ fun RadioScreen(
                                 style = MaterialTheme.typography.labelLarge
                             )
                         },
-                        modifier = Modifier
-                            .animateItemPlacement()
-                            .graphicsLayerScale(chipScale),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -173,7 +176,7 @@ fun RadioScreen(
                             RadioEmptyState()
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Adaptive(minSize = if (isLandscape) 220.dp else 160.dp),
                                 contentPadding = PaddingValues(
                                     start = 12.dp, end = 12.dp,
                                     top = 4.dp,
@@ -185,7 +188,8 @@ fun RadioScreen(
                             ) {
                                 items(
                                     items = state.stations,
-                                    key = { it.uuid }
+                                    key = { it.uuid },
+                                    contentType = { "station_card" }
                                 ) { station ->
                                     val isCurrentlyPlaying = currentStation?.uuid == station.uuid
                                     StationCard(
@@ -258,22 +262,10 @@ fun RadioScreen(
 
 @Composable
 private fun RadioHeroHeader() {
-    val infiniteTransition = rememberInfiniteTransition(label = "wave")
-    val waveOffset1 by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing)),
-        label = "w1"
-    )
-    val waveOffset2 by infiniteTransition.animateFloat(
-        initialValue = 120f, targetValue = 480f,
-        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing)),
-        label = "w2"
-    )
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(140.dp)
+            .height(124.dp)
             .background(
                 Brush.verticalGradient(
                     listOf(
@@ -284,19 +276,19 @@ private fun RadioHeroHeader() {
                 )
             )
     ) {
-        // Animated frequency bars decorating the hero
+        // Static frequency bars decorating the hero (zero per-frame Canvas invalidation while scrolling)
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = 16.dp)
         ) {
-            val barCount = 28
+            val barCount = 24
             val barWidth = (size.width / barCount) * 0.55f
             val spacing = size.width / barCount
             val primary = androidx.compose.ui.graphics.Color(0xFF6750A4)
             for (i in 0 until barCount) {
-                val phase = (waveOffset1 + i * 15f)
-                val phase2 = (waveOffset2 + i * 22f)
+                val phase = (45f + i * 15f)
+                val phase2 = (160f + i * 22f)
                 val h = (size.height * 0.25f) +
                         (size.height * 0.3f) * kotlin.math.sin(Math.toRadians(phase.toDouble())).toFloat().coerceAtLeast(0f) +
                         (size.height * 0.15f) * kotlin.math.sin(Math.toRadians(phase2.toDouble())).toFloat().coerceAtLeast(0f)
@@ -350,6 +342,9 @@ private fun RadioHeroHeader() {
 // STATION CARD
 // ─────────────────────────────────────────────────────────────────────────────
 
+private val StationCardShape = RoundedCornerShape(20.dp)
+private val StationLogoShape = RoundedCornerShape(14.dp)
+
 @Composable
 private fun StationCard(
     station: RadioStation,
@@ -359,31 +354,29 @@ private fun StationCard(
     onFavoriteToggle: () -> Unit,
     onClick: () -> Unit
 ) {
-    val elevation by animateDpAsState(
-        targetValue = if (isSelected) 12.dp else 2.dp,
-        animationSpec = spring(dampingRatio = 0.6f),
-        label = "elev"
-    )
-    val borderAlpha by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        label = "border"
-    )
+    val context = LocalContext.current
+    val bgColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+    }
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-        else MaterialTheme.colorScheme.surface,
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(elevation, RoundedCornerShape(20.dp))
-            .border(
-                width = 1.5.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = borderAlpha),
-                shape = RoundedCornerShape(20.dp)
+            .pressScale(interactionSource)
+            .clip(StationCardShape)
+            .background(bgColor)
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, StationCardShape)
+                } else {
+                    Modifier
+                }
             )
-            .clip(RoundedCornerShape(20.dp))
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
@@ -393,18 +386,24 @@ private fun StationCard(
             // ── Logo + Play Indicator ──
             Box(modifier = Modifier.fillMaxWidth()) {
                 // Station logo
-                val logoSize = 56.dp
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(logoSize)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(StationLogoShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
                 ) {
                     if (station.faviconUrl.isNotEmpty()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
+                        val imageRequest = remember(station.faviconUrl, context) {
+                            ImageRequest.Builder(context)
                                 .data(station.faviconUrl)
-                                .crossfade(true)
-                                .build(),
+                                .size(120, 120)
+                                .allowHardware(true)
+                                .crossfade(120)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = imageRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -453,7 +452,7 @@ private fun StationCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = 18.sp
+                lineHeight = 18.dynamicSp()
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -465,7 +464,7 @@ private fun StationCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (station.countryFlag.isNotEmpty()) {
-                    Text(station.countryFlag, fontSize = 14.sp)
+                    Text(station.countryFlag, fontSize = 14.dynamicSp())
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 // Bitrate chip
@@ -689,6 +688,11 @@ private fun RadioWaveBars(modifier: Modifier = Modifier, color: Color) {
 
 @Composable
 private fun RadioLoadingGrid() {
+    val shimmer by rememberInfiniteTransition(label = "shimmer").animateFloat(
+        initialValue = 0.3f, targetValue = 0.7f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "s"
+    )
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         contentPadding = PaddingValues(12.dp),
@@ -698,11 +702,6 @@ private fun RadioLoadingGrid() {
         userScrollEnabled = false
     ) {
         items(8) {
-            val shimmer by rememberInfiniteTransition(label = "shimmer").animateFloat(
-                initialValue = 0.3f, targetValue = 0.7f,
-                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-                label = "s"
-            )
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmer),

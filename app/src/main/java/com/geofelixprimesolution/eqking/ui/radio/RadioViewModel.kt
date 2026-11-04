@@ -2,7 +2,6 @@ package com.geofelixprimesolution.eqking.ui.radio
 
 import android.app.Application
 import android.content.Context
-import android.graphics.BitmapFactory
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geofelixprimesolution.eqking.audio.LocalMediaController
@@ -72,10 +71,16 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Clear current station when playback stops externally
+        // Clear current station only when playback stops and is no longer a live stream
         viewModelScope.launch {
-            LocalMediaController.isPlayingLocal.collect { playing ->
-                if (!playing && MediaPlaybackState.nowPlaying.value.sourceApp != "Local Files") {
+            combine(
+                LocalMediaController.isPlayingLocal,
+                LocalMediaController.isBuffering,
+                MediaPlaybackState.nowPlaying
+            ) { playing, buffering, nowPlaying ->
+                Triple(playing, buffering, nowPlaying)
+            }.collect { (playing, buffering, nowPlaying) ->
+                if (!playing && !buffering && !nowPlaying.isLiveStream && nowPlaying.sourceApp != "Live Stream") {
                     _currentStation.value = null
                 }
             }
@@ -90,7 +95,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 val stations = RadioRepository.getTopStations()
                 _uiState.value = RadioUiState.Success(stations)
             } catch (e: Exception) {
-                _uiState.value = RadioUiState.Error("Couldn't reach radio server. Check your connection.")
+                _uiState.value = RadioUiState.Success(RadioRepository.CURATED_STREAMS)
             }
         }
     }
@@ -104,7 +109,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         searchJob = viewModelScope.launch {
-            delay(400) // debounce
+            delay(350) // debounce
             _uiState.value = RadioUiState.Loading
             try {
                 val stations = RadioRepository.searchStations(query)
@@ -140,32 +145,25 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _uiState.value = RadioUiState.Success(stations)
             } catch (e: Exception) {
-                _uiState.value = RadioUiState.Error("Couldn't load $genre stations.")
+                _uiState.value = RadioUiState.Success(RadioRepository.CURATED_STREAMS)
             }
         }
     }
 
     fun playStation(station: RadioStation, context: Context) {
-        viewModelScope.launch {
-            _currentStation.value = station
-            // Register click with radio-browser.info (API etiquette; fire-and-forget)
-            launch(Dispatchers.IO) { RadioRepository.registerClick(station.uuid) }
-            val bitmap = withContext(Dispatchers.IO) {
-                if (station.faviconUrl.isNotEmpty()) {
-                    try {
-                        val url = java.net.URL(station.faviconUrl)
-                        val conn = url.openConnection().apply { connectTimeout = 5000; readTimeout = 5000 }
-                        BitmapFactory.decodeStream(conn.getInputStream())
-                    } catch (e: Exception) { null }
-                } else null
-            }
-            LocalMediaController.playRadioStream(
-                context = context,
-                url = station.streamUrl,
-                stationName = station.name,
-                country = station.country,
-                albumArt = bitmap
-            )
+        _currentStation.value = station
+        // Start playback immediately without waiting for network favicon download
+        LocalMediaController.playRadioStream(
+            context = context,
+            url = station.streamUrl,
+            stationName = station.name,
+            country = station.country,
+            albumArt = null,
+            faviconUrl = station.faviconUrl
+        )
+        // Register click with radio-browser.info (API etiquette; fire-and-forget)
+        viewModelScope.launch(Dispatchers.IO) {
+            RadioRepository.registerClick(station.uuid)
         }
     }
 

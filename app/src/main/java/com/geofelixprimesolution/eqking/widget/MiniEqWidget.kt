@@ -34,6 +34,7 @@ class MiniEqWidget : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             widgetId: Int
         ) {
+            EqRepository.init(context)
             val options = appWidgetManager.getAppWidgetOptions(widgetId)
             val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
             val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 50)
@@ -42,7 +43,7 @@ class MiniEqWidget : AppWidgetProvider() {
             val heightPx = (minH * density).toInt().coerceAtLeast(60)
 
             val bands = EqRepository.bands.value
-            val presetName = EqRepository.activePresetName.value ?: "Flat"
+            val presetName = EqRepository.activePresetName.value
 
             val waveform = WidgetUtils.drawEqWaveform(bands, widthPx, heightPx)
 

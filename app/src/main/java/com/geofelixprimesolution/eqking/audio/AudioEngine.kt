@@ -10,6 +10,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.media.audiofx.BassBoost
 import android.media.audiofx.PresetReverb
+import android.os.Build
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -17,7 +18,14 @@ import kotlin.math.roundToInt
 class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    
+
+    // Google Pixel devices use a proprietary Tensor DSP audio HAL that silently bypasses
+    // DynamicsProcessing. Detected once at construction to select the correct EQ path.
+    private val isPixelDevice = Build.MANUFACTURER.equals("Google", ignoreCase = true)
+
+    // Use a high priority so our effects beat Google's own system DSP chain (which uses 0).
+    private val effectPriority = 1000
+
     // 8-Band Target Frequencies
     private val bandFrequencies = listOf(62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f)
     val bandCount = bandFrequencies.size
@@ -27,6 +35,10 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
     // Current State Cache (So when a new session opens, we instantly apply these)
     private var currentBands = FloatArray(bandCount) { 0f }
+    // Tracks whether currentBands has ever been pushed so the first apply is never skipped
+    private val bandInitialized = BooleanArray(bandCount)
+    // Cached legacy-EQ hardware band count per session (avoids a JNI query per drag frame)
+    private val hardwareBandCache = ConcurrentHashMap<Int, Int>()
     private var currentGainDb = 0f
     private var currentSpatialEnabled = false
     private var isGlobalEqEnabled = true
@@ -71,69 +83,80 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
         val chain = EffectChain(sessionId)
 
-        // 1. Gain Control (Loudness Enhancer is highly reliable on Pixels)
+        // 1. Gain Control
         try {
             chain.enhancer = LoudnessEnhancer(sessionId).apply { enabled = isGlobalEqEnabled }
         } catch (e: Exception) {
             Log.e("Eqking", "Failed to bind LoudnessEnhancer to session $sessionId", e)
         }
 
-        // 2. Spatial Audio / Sony 360 / Virtualizer (FORCED ON PIXEL SPEAKERS)
-        // By forcing the Virtualizer onto the exact dynamic session ID, rather than Session 0,
-        // we bypass Google's block on Pixel 8, 9, and 10 internal speakers.
-        // We explicitly use VIRTUALIZATION_MODE_AUTO (via integer 1) to force Android 
-        // to spatialise mono/stereo audio regardless of the hardware connected.
+        // 2. Spatial Audio — Virtualizer
+        // PIXEL FIX: forceVirtualizationMode() throws UnsupportedOperationException on Pixel 10
+        // (API 29+ deprecation enforced). Separate the creation from the mode call so that a
+        // failure in forceVirtualizationMode doesn't abort the entire assignment and leave
+        // chain.virtualizer null (which was causing spatial audio to silently do nothing).
         try {
-            chain.virtualizer = Virtualizer(0, sessionId).apply {
+            val virt = Virtualizer(effectPriority, sessionId)
+            chain.virtualizer = virt
+            try {
                 @Suppress("DEPRECATION")
-                forceVirtualizationMode(Virtualizer.VIRTUALIZATION_MODE_AUTO)
-                enabled = isGlobalEqEnabled && currentSpatialEnabled
+                virt.forceVirtualizationMode(Virtualizer.VIRTUALIZATION_MODE_AUTO)
+            } catch (e: Exception) {
+                // Expected on Pixel 10 / API 29+. Virtualizer still works in default binaural mode.
+                Log.w("Eqking", "forceVirtualizationMode unsupported on session $sessionId — using default mode")
             }
+            virt.setStrength(1000.toShort())
+            virt.enabled = isGlobalEqEnabled && currentSpatialEnabled
         } catch (e: Exception) {
             Log.e("Eqking", "Failed to bind Virtualizer to session $sessionId", e)
         }
 
         // 3. EQ & Limiter & Balance: DynamicsProcessing (High-Res 8-band, Stereo)
+        // PIXEL FIX: Pixel's Tensor DSP HAL silently bypasses DynamicsProcessing — the effect
+        // attaches without throwing but no audio is processed. Skip DP on Pixel and go
+        // straight to the legacy Equalizer path which the HAL correctly honours.
         var dynamicsSuccess = false
-        try {
-            val eq = DynamicsProcessing.Eq(true, true, bandCount)
-            for (i in 0 until bandCount) {
-                eq.setBand(i, DynamicsProcessing.EqBand(true, bandFrequencies[i], currentBands[i]))
-            }
-            // channelCount = 2, limiterInUse = true
-            val configBuilder = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2, true, bandCount, false, 0, false, 0, true
-            )
-            // Apply EQ to both Left and Right channels
-            configBuilder.setPreEqByChannelIndex(0, eq)
-            configBuilder.setPreEqByChannelIndex(1, eq)
-            
-            // Build initial limiters for Left and Right channels
-            val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
-            val leftLimiter = DynamicsProcessing.Limiter(
-                currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
-            )
-            val rightLimiter = DynamicsProcessing.Limiter(
-                currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
-            )
-            configBuilder.setLimiterByChannelIndex(0, leftLimiter)
-            configBuilder.setLimiterByChannelIndex(1, rightLimiter)
+        if (!isPixelDevice) {
+            try {
+                val eq = DynamicsProcessing.Eq(true, true, bandCount)
+                for (i in 0 until bandCount) {
+                    eq.setBand(i, DynamicsProcessing.EqBand(true, bandFrequencies[i], currentBands[i]))
+                }
+                // channelCount = 2, limiterInUse = true
+                val configBuilder = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2, true, bandCount, false, 0, false, 0, true
+                )
+                // Apply EQ to both Left and Right channels
+                configBuilder.setPreEqByChannelIndex(0, eq)
+                configBuilder.setPreEqByChannelIndex(1, eq)
 
-            chain.dynamicsProcessing = DynamicsProcessing(0, sessionId, configBuilder.build()).apply {
-                enabled = isGlobalEqEnabled
+                // Build initial limiters for Left and Right channels
+                val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
+                val leftLimiter = DynamicsProcessing.Limiter(
+                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
+                )
+                val rightLimiter = DynamicsProcessing.Limiter(
+                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
+                )
+                configBuilder.setLimiterByChannelIndex(0, leftLimiter)
+                configBuilder.setLimiterByChannelIndex(1, rightLimiter)
+
+                chain.dynamicsProcessing = DynamicsProcessing(effectPriority, sessionId, configBuilder.build()).apply {
+                    enabled = isGlobalEqEnabled
+                }
+                dynamicsSuccess = true
+                Log.d("Eqking", "DynamicsProcessing attached to session $sessionId")
+            } catch (e: Exception) {
+                Log.w("Eqking", "DynamicsProcessing blocked on session $sessionId. Falling back to Legacy EQ.")
             }
-            dynamicsSuccess = true
-            Log.d("Eqking", "DynamicsProcessing attached to session $sessionId")
-        } catch (e: Exception) {
-            Log.w("Eqking", "DynamicsProcessing blocked on session $sessionId. Falling back to Legacy EQ.")
         }
 
-        // 4. EQ: Fallback to Legacy Equalizer if Dynamics fails (Crucial for Pixels)
+        // 4. EQ: Legacy Equalizer — used on Pixel (always) and non-Pixel when DP fails
         if (!dynamicsSuccess) {
             try {
-                chain.legacyEqualizer = Equalizer(0, sessionId).apply { enabled = isGlobalEqEnabled }
-                Log.d("Eqking", "Legacy Equalizer attached to session $sessionId")
+                chain.legacyEqualizer = Equalizer(effectPriority, sessionId).apply { enabled = isGlobalEqEnabled }
+                Log.d("Eqking", "Legacy Equalizer attached to session $sessionId (isPixel=$isPixelDevice)")
             } catch (e: Exception) {
                 Log.e("Eqking", "Legacy Equalizer blocked on session $sessionId.")
             }
@@ -141,7 +164,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
         // 5. Bass Boost
         try {
-            chain.bassBoost = BassBoost(0, sessionId).apply {
+            chain.bassBoost = BassBoost(effectPriority, sessionId).apply {
                 enabled = isGlobalEqEnabled && currentBassEnabled
                 setStrength(currentBassStrength)
             }
@@ -151,7 +174,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
         // 6. Reverberation
         try {
-            chain.reverb = PresetReverb(0, sessionId).apply {
+            chain.reverb = PresetReverb(effectPriority, sessionId).apply {
                 enabled = isGlobalEqEnabled && currentReverbEnabled
                 preset = currentReverbPreset
             }
@@ -170,11 +193,15 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
      */
     override fun detachFromSession(sessionId: Int) {
         activeSessions.remove(sessionId)?.release()
+        hardwareBandCache.remove(sessionId)
         Log.d("Eqking", "Detached effects from session $sessionId")
     }
 
     override fun setEqBandLevel(bandIndex: Int, gainDb: Float) {
         if (bandIndex !in 0 until bandCount) return
+        // PERF: skip redundant native AudioEffect calls (dragging one band re-emits all 8)
+        if (bandInitialized[bandIndex] && kotlin.math.abs(currentBands[bandIndex] - gainDb) < 0.005f) return
+        bandInitialized[bandIndex] = true
         currentBands[bandIndex] = gainDb
 
         activeSessions.values.forEach { chain ->
@@ -189,7 +216,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
 
             chain.legacyEqualizer?.let { eq ->
                 try {
-                    val hardwareBands = eq.numberOfBands.toInt()
+                    val hardwareBands = hardwareBandCache.getOrPut(chain.sessionId) { eq.numberOfBands.toInt() }
                     if (hardwareBands > 0) {
                         val gainMillibels = (gainDb * 100).roundToInt().toShort()
                         val mappedBand = mapEightBandToHardwareBand(bandIndex, hardwareBands)
@@ -401,5 +428,6 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     override fun release() {
         activeSessions.values.forEach { it.release() }
         activeSessions.clear()
+        hardwareBandCache.clear()
     }
 }

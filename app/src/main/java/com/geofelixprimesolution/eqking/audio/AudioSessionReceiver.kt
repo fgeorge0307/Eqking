@@ -25,7 +25,7 @@ class AudioSessionReceiver : BroadcastReceiver() {
             "android.media.action.CLOSE_AUDIO_EFFECT_CONTROL"
         )
 
-        if (action in validActions && sessionId >= 0) {
+        if (action in validActions && sessionId > 0) {
             // Forward this data to our running EqService so it can instantiate
             // the DynamicsProcessing and LoudnessEnhancer on the correct ID.
             val serviceIntent = Intent(context, EqService::class.java).apply {

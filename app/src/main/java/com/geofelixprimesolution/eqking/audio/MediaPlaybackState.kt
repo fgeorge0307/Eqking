@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
+@androidx.compose.runtime.Immutable
 data class PlaylistItem(
     val title: String,
     val artist: String = ""
@@ -17,6 +18,7 @@ data class PlaylistItem(
 /**
  * Data class representing the current "Now Playing" state from any media app.
  */
+@androidx.compose.runtime.Immutable
 data class NowPlayingInfo(
     val title: String = "",
     val artist: String = "",
@@ -25,6 +27,8 @@ data class NowPlayingInfo(
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isLiveStream: Boolean = false,
     val playbackSpeed: Float = 1f,
     val sourceApp: String = "",
     val lastUpdateTimeMs: Long = System.currentTimeMillis(),
@@ -41,8 +45,6 @@ data class NowPlayingInfo(
 /**
  * Singleton that bridges the MediaSessionCallback (NotificationListenerService)
  * and the UI layer. Exposes a reactive StateFlow of the current playback state.
- *
- * This is the industry-standard pattern for media controller apps.
  */
 object MediaPlaybackState {
     private const val TAG = "Eqking:PlaybackState"
@@ -53,66 +55,137 @@ object MediaPlaybackState {
     private var activeController: MediaController? = null
     var isLocalActivity = false
 
+    // ── External artwork cache ──
+    // Streaming apps often ship 1024–1400px art in MediaMetadata and re-send it on every
+    // metadata/playback change. We downsample once per track (max 384px) and reuse the same
+    // Bitmap instance, so Compose/Palette/GPU uploads never re-run for the same song.
+    private const val MAX_ART_PX = 384
+    private var artCacheKey: String? = null
+    private var artCacheBitmap: Bitmap? = null
+
+    private fun resolveExternalArt(
+        metadata: MediaMetadata?,
+        title: String,
+        artist: String,
+        fallback: Bitmap?
+    ): Bitmap? {
+        val key = "$title\u0000$artist"
+        if (key == artCacheKey && artCacheBitmap != null) return artCacheBitmap
+        val raw = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: return fallback
+        val scaled = downscale(raw)
+        artCacheKey = key
+        artCacheBitmap = scaled
+        return scaled
+    }
+
+    private fun downscale(src: Bitmap): Bitmap {
+        val maxSide = maxOf(src.width, src.height)
+        if (maxSide <= MAX_ART_PX) return src
+        return try {
+            val scale = MAX_ART_PX.toFloat() / maxSide
+            Bitmap.createScaledBitmap(
+                src,
+                (src.width * scale).toInt().coerceAtLeast(1),
+                (src.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } catch (_: Exception) {
+            src
+        }
+    }
+
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             Log.d(TAG, "Playback state changed: ${state?.state}")
+            if (isLocalActivity && state?.state != PlaybackState.STATE_PLAYING) {
+                return
+            }
+            if (state?.state == PlaybackState.STATE_PLAYING) {
+                isLocalActivity = false
+            }
             updatePlaybackState(state)
         }
 
         override fun onMetadataChanged(metadata: MediaMetadata?) {
+            if (isLocalActivity) return
             Log.d(TAG, "Metadata changed: ${metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}")
             updateMetadata(metadata)
         }
 
         override fun onSessionDestroyed() {
             Log.d(TAG, "Session destroyed")
-            clearState()
+            if (!isLocalActivity) {
+                clearState()
+            }
         }
     }
 
     fun updateFromController(controller: MediaController?) {
-        // Unregister from previous controller
-        try {
-            activeController?.unregisterCallback(controllerCallback)
-        } catch (_: Exception) { }
-
-        activeController = controller
-
-        if (controller == null) {
-            clearState()
+        // Ignore Eqking's own MediaSession; LocalMediaController updates state directly with richer data
+        if (controller?.packageName == "com.geofelixprimesolution.eqking") {
             return
         }
 
-        // Register for future updates
-        controller.registerCallback(controllerCallback)
+        val externalState = controller?.playbackState?.state
+        val externalIsPlaying =
+            externalState == PlaybackState.STATE_PLAYING || externalState == PlaybackState.STATE_BUFFERING
 
-        // Read current state immediately
-        val metadata = controller.metadata
-        val playback = controller.playbackState
-
-        val sourceApp = mapPackageToFriendlyName(controller.packageName)
-        if (controller.packageName != "com.geofelixprimesolution.eqking") {
-            isLocalActivity = false
+        // Never let a non-playing external session overwrite Eqking's built-in local/stream session
+        if (isLocalActivity && !externalIsPlaying) {
+            return
         }
 
+        if (controller == null) {
+            try {
+                activeController?.unregisterCallback(controllerCallback)
+            } catch (_: Exception) {}
+            activeController = null
+            if (!isLocalActivity) {
+                clearState()
+            }
+            return
+        }
+
+        val metadata = controller.metadata
+        val playback = controller.playbackState
+        val resolvedTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+
+        // Ignore dormant external sessions that have no track title and aren't playing
+        if (!externalIsPlaying && resolvedTitle.isNullOrBlank()) {
+            return
+        }
+
+        try {
+            activeController?.unregisterCallback(controllerCallback)
+        } catch (_: Exception) {}
+
+        activeController = controller
+        controller.registerCallback(controllerCallback)
+
+        val sourceApp = mapPackageToFriendlyName(controller.packageName)
+        isLocalActivity = false
+
         val actions = playback?.actions ?: 0L
+        val resolvedArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: ""
 
         _nowPlaying.update { current ->
+            val newTitle = resolvedTitle ?: current.title
             current.copy(
-                title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-                    ?: current.title,
-                artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                    ?: current.artist,
-                album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: current.album,
-                albumArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                    ?: current.albumArt,
+                title = newTitle,
+                artist = resolvedArtist,
+                album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: "",
+                albumArt = resolveExternalArt(metadata, newTitle, resolvedArtist, null),
                 durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)
-                    .takeIf { it != null && it > 0 } ?: current.durationMs,
-                positionMs = playback?.position ?: current.positionMs,
+                    .takeIf { it != null && it > 0 } ?: 0L,
+                positionMs = playback?.position ?: 0L,
                 isPlaying = playback?.state == PlaybackState.STATE_PLAYING,
+                isBuffering = playback?.state == PlaybackState.STATE_BUFFERING,
+                isLiveStream = false,
                 playbackSpeed = playback?.playbackSpeed ?: 1f,
                 sourceApp = sourceApp,
                 lastUpdateTimeMs = playback?.lastPositionUpdateTime ?: System.currentTimeMillis(),
@@ -130,6 +203,7 @@ object MediaPlaybackState {
             current.copy(
                 positionMs = state?.position ?: current.positionMs,
                 isPlaying = state?.state == PlaybackState.STATE_PLAYING,
+                isBuffering = state?.state == PlaybackState.STATE_BUFFERING,
                 playbackSpeed = state?.playbackSpeed ?: 1f,
                 lastUpdateTimeMs = state?.lastPositionUpdateTime ?: System.currentTimeMillis(),
                 canSkipNext = (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L,
@@ -141,17 +215,17 @@ object MediaPlaybackState {
 
     private fun updateMetadata(metadata: MediaMetadata?) {
         _nowPlaying.update { current ->
+            val newTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: current.title
+            val newArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: current.artist
             current.copy(
-                title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-                    ?: current.title,
-                artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                    ?: current.artist,
+                title = newTitle,
+                artist = newArtist,
                 album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: current.album,
-                albumArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                    ?: current.albumArt,
+                albumArt = resolveExternalArt(metadata, newTitle, newArtist, current.albumArt),
                 durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)
                     .takeIf { it != null && it > 0 } ?: current.durationMs
             )
@@ -159,19 +233,19 @@ object MediaPlaybackState {
     }
 
     private fun clearState() {
-        // Unregister callback BEFORE nulling the controller reference.
-        // Failing to do this leaves the callback registered on the dead controller,
-        // which continues delivering ghost updates and overwrites the cleared state.
         try { activeController?.unregisterCallback(controllerCallback) } catch (_: Exception) {}
         _nowPlaying.value = NowPlayingInfo()
         activeController = null
     }
 
-    // --- Playback controls forwarded to the active media app ---
+    // --- Playback controls forwarded to the active media app or built-in streamer ---
 
     fun play() {
-        if (isLocalActivity) LocalMediaController.togglePlayPause()
-        else activeController?.transportControls?.play()
+        if (isLocalActivity || activeController == null || _nowPlaying.value.title.isEmpty()) {
+            LocalMediaController.togglePlayPause()
+        } else {
+            activeController?.transportControls?.play()
+        }
     }
 
     fun pause() {
@@ -180,31 +254,41 @@ object MediaPlaybackState {
     }
 
     fun togglePlayPause() {
-        if (isLocalActivity) LocalMediaController.togglePlayPause()
-        else if (_nowPlaying.value.isPlaying) pause() else play()
+        if (isLocalActivity || activeController == null || _nowPlaying.value.title.isEmpty()) {
+            LocalMediaController.togglePlayPause()
+        } else if (_nowPlaying.value.isPlaying) {
+            pause()
+        } else {
+            play()
+        }
     }
 
     fun skipNext() {
-        if (isLocalActivity) LocalMediaController.skipNext()
-        else activeController?.transportControls?.skipToNext()
+        if (isLocalActivity || activeController == null) {
+            LocalMediaController.skipNext()
+        } else {
+            activeController?.transportControls?.skipToNext()
+        }
     }
 
     fun skipPrevious() {
-        if (isLocalActivity) LocalMediaController.skipPrevious()
-        else activeController?.transportControls?.skipToPrevious()
+        if (isLocalActivity || activeController == null) {
+            LocalMediaController.skipPrevious()
+        } else {
+            activeController?.transportControls?.skipToPrevious()
+        }
     }
 
     fun seekTo(positionMs: Long) {
         if (isLocalActivity) LocalMediaController.seekTo(positionMs)
         else activeController?.transportControls?.seekTo(positionMs)
-        
+
         _nowPlaying.update { it.copy(positionMs = positionMs, lastUpdateTimeMs = System.currentTimeMillis()) }
     }
 
     fun toggleShuffle() {
         if (isLocalActivity) LocalMediaController.toggleShuffle()
         else {
-            // Best-effort for remote apps (Custom actions natively)
             activeController?.transportControls?.sendCustomAction("ACTION_TOGGLE_SHUFFLE", null)
         }
     }
@@ -238,11 +322,8 @@ object MediaPlaybackState {
 
     fun forceLocalPlaybackActive() {
         isLocalActivity = true
-        // Only interrupt an external controller if it is currently actively playing.
-        // Calling pause() on every metadata/state update would constantly mute Spotify
-        // while the user is using the Library tab.
         if (activeController != null &&
-            activeController?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+            activeController?.playbackState?.state == PlaybackState.STATE_PLAYING
         ) {
             activeController?.transportControls?.pause()
         }
@@ -261,7 +342,11 @@ object MediaPlaybackState {
         repeatMode: Int = PlaybackState.STATE_NONE,
         playlist: List<PlaylistItem> = emptyList(),
         currentPlaylistIndex: Int = -1,
-        albumArtBitmap: Bitmap? = null
+        albumArtBitmap: Bitmap? = null,
+        isBuffering: Boolean = false,
+        isLiveStream: Boolean = false,
+        sourceApp: String = "Local Files",
+        clearAlbumArt: Boolean = false
     ) {
         isLocalActivity = true
         _nowPlaying.update { current ->
@@ -272,18 +357,27 @@ object MediaPlaybackState {
                 durationMs = durationMs,
                 positionMs = positionMs,
                 isPlaying = isPlaying,
-                sourceApp = "Local Files",
+                isBuffering = isBuffering,
+                isLiveStream = isLiveStream,
+                sourceApp = sourceApp,
                 hasActiveSession = true,
                 canSkipNext = canSkipNext,
                 canSkipPrevious = canSkipPrevious,
-                canSeek = durationMs > 0,
+                canSeek = durationMs > 0 && !isLiveStream,
                 isShuffleEnabled = shuffleModeEnabled,
                 repeatMode = repeatMode,
                 playlist = playlist,
                 currentPlaylistIndex = currentPlaylistIndex,
                 lastUpdateTimeMs = System.currentTimeMillis(),
-                albumArt = albumArtBitmap ?: current.albumArt
+                albumArt = if (clearAlbumArt) albumArtBitmap else (albumArtBitmap ?: current.albumArt)
             )
+        }
+    }
+
+    fun updateRadioArtwork(bitmap: Bitmap?) {
+        if (bitmap == null) return
+        _nowPlaying.update { current ->
+            if (current.isLiveStream) current.copy(albumArt = bitmap) else current
         }
     }
 
@@ -293,5 +387,6 @@ object MediaPlaybackState {
     fun clearRadioState() {
         isLocalActivity = false
         _nowPlaying.value = NowPlayingInfo()
+        MediaSessionCallback.refreshActiveSessions()
     }
 }

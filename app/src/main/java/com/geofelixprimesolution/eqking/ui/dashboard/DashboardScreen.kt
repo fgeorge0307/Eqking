@@ -7,7 +7,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -27,9 +29,10 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -56,13 +60,14 @@ import com.geofelixprimesolution.eqking.R
 import com.geofelixprimesolution.eqking.data.EqProfile
 import com.geofelixprimesolution.eqking.ui.player.ExpandedPlayerSheet
 import com.geofelixprimesolution.eqking.ui.player.MusicPlayerViewModel
-import com.geofelixprimesolution.eqking.ui.player.NowPlayingCard
-import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Settings
-import com.geofelixprimesolution.eqking.ui.library.LibraryScreen
+import androidx.compose.material.icons.rounded.PlayCircle
 import com.geofelixprimesolution.eqking.ui.radio.RadioScreen
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import com.geofelixprimesolution.eqking.ui.settings.SettingsSheet
+import com.geofelixprimesolution.eqking.ui.theme.pressScale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,67 +86,90 @@ fun DashboardScreen(
     
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
-    
-    var isDraggingEq by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var isFullScreenPlayerOpen by remember { mutableStateOf(false) }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp
+            AnimatedVisibility(
+                visible = !isLandscape && !isFullScreenPlayerOpen,
+                enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { it },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it }
             ) {
-                NavigationBarItem(
-                    icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = "Dashboard") },
-                    label = { Text("EQ Dash", fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal) },
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                IndustryPillBottomBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { tab ->
+                        if (selectedTab != tab) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedTab = tab
+                        }
+                    }
                 )
-                NavigationBarItem(
-                    icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = "Library") },
-                    label = { Text("Library", fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal) },
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
-                )
-                NavigationBarItem(
-                    icon = { Icon(Icons.Rounded.Radio, contentDescription = "Radio") },
-                    label = { Text("Radio", fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Normal) },
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
-                )
-                NavigationBarItem(
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings", fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Normal) },
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
-                )
-
             }
         }
     ) { paddingValues ->
+        Row(modifier = Modifier.fillMaxSize()) {
+        if (isLandscape) {
+            NavigationRail(
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxHeight()
+            ) {
+                Spacer(Modifier.weight(1f))
+                NavigationRailItem(
+                    icon = { Icon(Icons.Rounded.PlayCircle, contentDescription = "Player") },
+                    label = { Text("Player") },
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationRailItem(
+                    icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = "EQ") },
+                    label = { Text("EQ") },
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationRailItem(
+                    icon = { Icon(Icons.Rounded.Radio, contentDescription = "Radio") },
+                    label = { Text("Radio") },
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                NavigationRailItem(
+                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+                    label = { Text("Settings") },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer)
+                )
+                Spacer(Modifier.weight(1f))
+            }
+        }
+        // PERF: Material "fade-through" instead of slide+fade. The incoming tab is composed
+        // while the outgoing one fades out quickly, so there is no full-width double layer
+        // moving across the screen, and SizeTransform is disabled (both tabs fill max size).
+        // SaveableStateHolder keeps per-tab rememberSaveable state (scroll, pager, filters)
+        // so revisiting a tab restores instantly instead of resetting.
+        val tabStateHolder = rememberSaveableStateHolder()
         AnimatedContent(
+            modifier = Modifier.weight(1f),
             targetState = selectedTab,
             transitionSpec = {
-                if (targetState > initialState) {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> fullWidth } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> -fullWidth } + fadeOut())
-                } else {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> -fullWidth } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)) { fullWidth -> fullWidth } + fadeOut())
-                }
+                (fadeIn(tween(durationMillis = 150, delayMillis = 30, easing = LinearOutSlowInEasing)) togetherWith
+                    fadeOut(tween(durationMillis = 80, easing = FastOutLinearInEasing)))
+                    .using(null)
             },
             label = "TabTransition"
         ) { targetTab ->
+          tabStateHolder.SaveableStateProvider(targetTab) {
             when (targetTab) {
-                0 -> {
+                1 -> {
                     val isGlobalEqEnabled by viewModel.isGlobalEqEnabled.collectAsState()
                     val isAutoEqEnabled by viewModel.isAutoEqEnabled.collectAsState()
                     val isGraphicEqEnabled by viewModel.isGraphicEqEnabled.collectAsState()
@@ -157,8 +185,8 @@ fun DashboardScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(paddingValues)
-                            .padding(top = 24.dp, start = 24.dp, end = 24.dp)
-                            .verticalScroll(state = scrollState, enabled = !isDraggingEq),
+                            .padding(top = if (isLandscape) 12.dp else 24.dp, start = 24.dp, end = 24.dp)
+                            .verticalScroll(state = scrollState),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         // Top Header with Master Power Switch
@@ -169,16 +197,18 @@ fun DashboardScreen(
                         ) {
                             Column {
                                 Text(
-                                    "Eqking", 
-                                    style = MaterialTheme.typography.displayMedium,
+                                    "Eqking",
+                                    style = if (isLandscape) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                                     letterSpacing = (-0.5).sp,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
-                                Text(
-                                    "Master your sound.",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
-                                )
+                                if (!isLandscape) {
+                                    Text(
+                                        "Master your sound.",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                                    )
+                                }
                             }
                             
                             Switch(
@@ -194,14 +224,7 @@ fun DashboardScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(24.dp))
-                        
-                        NowPlayingCard(
-                            playerViewModel = playerViewModel,
-                            onExpandClick = { showExpandedPlayer = true }
-                        )
-
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Spacer(modifier = Modifier.height(if (isLandscape) 12.dp else 24.dp))
 
                         // AutoEq Section (Device Tuning)
                         Surface(
@@ -247,14 +270,19 @@ fun DashboardScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             items(viewModel.oemPresets) { preset ->
+                                                val chipInteraction = remember { MutableInteractionSource() }
                                                 Surface(
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
                                                     modifier = Modifier
+                                                        .pressScale(chipInteraction)
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { 
+                                                        .clickable(
+                                                            interactionSource = chipInteraction,
+                                                            indication = LocalIndication.current
+                                                        ) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            viewModel.loadFactoryPreset(preset) 
+                                                            viewModel.loadFactoryPreset(preset)
                                                         }
                                                 ) {
                                                     Text(
@@ -306,7 +334,9 @@ fun DashboardScreen(
                                         Spacer(modifier = Modifier.height(16.dp))
                                         FluidEqBox(
                                             viewModel = viewModel,
-                                            onDragStateChange = { isDragging -> isDraggingEq = isDragging }
+                                            onDragStateChange = { isDragging ->
+                                                if (!isDragging) viewModel.commitBandEdits()
+                                            }
                                         )
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -328,15 +358,20 @@ fun DashboardScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             items(viewModel.factoryPresets) { preset ->
+                                                val chipInteraction = remember { MutableInteractionSource() }
                                                 Surface(
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = MaterialTheme.colorScheme.surface,
                                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
                                                     modifier = Modifier
+                                                        .pressScale(chipInteraction)
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { 
+                                                        .clickable(
+                                                            interactionSource = chipInteraction,
+                                                            indication = LocalIndication.current
+                                                        ) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            viewModel.loadFactoryPreset(preset) 
+                                                            viewModel.loadFactoryPreset(preset)
                                                         }
                                                 ) {
                                                     Text(
@@ -488,15 +523,20 @@ fun DashboardScreen(
                                         ) {
                                             items(reverbOptions) { (label, value) ->
                                                 val isSelected = reverbPreset == value
+                                                val chipInteraction = remember { MutableInteractionSource() }
                                                 Surface(
                                                     shape = RoundedCornerShape(12.dp),
                                                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
                                                     modifier = Modifier
+                                                        .pressScale(chipInteraction)
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { 
+                                                        .clickable(
+                                                            interactionSource = chipInteraction,
+                                                            indication = LocalIndication.current
+                                                        ) {
                                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            viewModel.updateReverbPreset(value) 
+                                                            viewModel.updateReverbPreset(value)
                                                         }
                                                 ) {
                                                     Text(
@@ -578,9 +618,19 @@ fun DashboardScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text("Channel Balance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    if (kotlin.math.abs(channelBalance) > 0.05f) {
+                                        TextButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.updateChannelBalance(0f)
+                                            }
+                                        ) {
+                                            Text("Center", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
                                 }
                                 
@@ -644,11 +694,17 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.height(48.dp))
                     }
                 }
-                1 -> LibraryScreen(paddingValues)
+                0 -> com.geofelixprimesolution.eqking.ui.player.HomePlayerScreen(
+                    playerViewModel = playerViewModel,
+                    paddingValues = paddingValues,
+                    onFullScreenVisibilityChanged = { isFullScreenPlayerOpen = it }
+                )
                 2 -> RadioScreen(paddingValues)
                 3 -> com.geofelixprimesolution.eqking.ui.settings.SettingsFullScreen(paddingValues)
             }
+          }
         }
+        } // end Row
 
         // Expanded Player Sheet
         if (showExpandedPlayer) {
@@ -759,14 +815,18 @@ fun DashboardScreen(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             items(savedProfiles) { profile ->
+                                val profileInteraction = remember { MutableInteractionSource() }
                                 Card(
                                     shape = RoundedCornerShape(20.dp),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        viewModel.loadProfile(profile)
-                                        showLoadSheet = false
-                                    }
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pressScale(profileInteraction)
+                                        .clickable(interactionSource = profileInteraction, indication = LocalIndication.current) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.loadProfile(profile)
+                                            showLoadSheet = false
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(20.dp).fillMaxWidth(),
@@ -792,6 +852,125 @@ fun DashboardScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(48.dp))
+                }
+            }
+        }
+    }
+}
+
+private data class PillNavTab(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector
+)
+
+@Composable
+private fun IndustryPillBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit
+) {
+    val tabs = remember {
+        listOf(
+            PillNavTab("Player", Icons.Rounded.PlayCircle),
+            PillNavTab("EQ", Icons.Rounded.GraphicEq),
+            PillNavTab("Radio", Icons.Rounded.Radio),
+            PillNavTab("Settings", Icons.Rounded.Settings)
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(30.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            tonalElevation = 12.dp,
+            shadowElevation = 20.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { index, item ->
+                    val isSelected = selectedTab == index
+                    val pillScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.0f else 0.94f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "pillTabScale"
+                    )
+                    val containerColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        label = "pillTabBg"
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        },
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        label = "pillTabFg"
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = containerColor,
+                        modifier = Modifier
+                            .weight(if (isSelected) 1.35f else 1f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = pillScale
+                                scaleY = pillScale
+                            }
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable { onSelectTab(index) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = contentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (isSelected) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = contentColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -3,18 +3,27 @@ package com.geofelixprimesolution.eqking.audio
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.geofelixprimesolution.eqking.MainActivity
 import com.geofelixprimesolution.eqking.data.EqDatabase
+import com.geofelixprimesolution.eqking.widget.WidgetUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -23,9 +32,18 @@ import kotlinx.coroutines.launch
  * Foreground service that keeps the Eqking AudioEngine alive in the background
  * even when the app is swiped away from the Recent Apps screen.
  */
+@OptIn(FlowPreview::class)
 class EqService : Service() {
     private var audioEngine: IAudioEffectsProvider? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Count of real app audio sessions received via OPEN_AUDIO_EFFECT_CONTROL.
+    // Used to decide whether the global-session-0 fallback should be activated.
+    @Volatile private var sessionCount = 0
+    @Volatile private var isGlobalFallbackActive = false
+
+    // Registered at runtime (in addition to manifest) for Android 14+ broadcast reliability.
+    private var runtimeAudioReceiver: AudioSessionReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -39,17 +57,63 @@ class EqService : Service() {
             0
         }
         
-        startForeground(1, createNotification(), foregroundType)
+        try {
+            startForeground(
+                1,
+                createNotification(
+                    EqRepository.isGlobalEqEnabled.value,
+                    EqRepository.activePresetName.value
+                ),
+                foregroundType
+            )
+        } catch (e: Exception) {
+            Log.e("Eqking", "Failed to start foreground notification", e)
+        }
+
+        // Start pushing reactive updates to all Home Screen Widgets
+        WidgetUpdateManager.start(this)
 
         // Initialize our AudioEngine
         audioEngine = AudioEngine(this)
 
-        // Observe the Repository and instantly apply DSP changes when UI updates them
+        // Register AudioSessionReceiver at runtime for Android 14+ (where manifest-only
+        // broadcast receivers have reduced delivery reliability for audio effect intents).
+        runtimeAudioReceiver = AudioSessionReceiver()
+        val filter = IntentFilter().apply {
+            addAction("android.media.action.OPEN_AUDIO_EFFECT_CONTROL")
+            addAction("android.media.action.CLOSE_AUDIO_EFFECT_CONTROL")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(runtimeAudioReceiver, filter, RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(runtimeAudioReceiver, filter)
+        }
+
+        // Pixel / Android 14+ fallback: OPEN_AUDIO_EFFECT_CONTROL broadcasts may not arrive
+        // if the streaming app started before this service. After 5 seconds, if no real audio
+        // session has been registered, attach to the global session (0) so the EQ applies to
+        // all active audio output. This is automatically rolled back if a real session arrives.
         serviceScope.launch {
-            EqRepository.bands.collectLatest { bands ->
+            delay(5_000L)
+            if (sessionCount == 0) {
+                Log.d("Eqking", "No app audio sessions in 5s — attaching to global session 0 (Pixel/Android 14+ fallback)")
+                audioEngine?.attachToSession(0)
+                isGlobalFallbackActive = true
+            }
+        }
+
+        // Observe the Repository and instantly apply DSP changes when UI updates them.
+        // When Graphic EQ is toggled off, flatten bands in DSP while keeping user curve in Repo.
+        serviceScope.launch {
+            combine(EqRepository.bands, EqRepository.isGraphicEqEnabled) { bands, graphicEnabled ->
+                Pair(bands, graphicEnabled)
+            }.distinctUntilChanged().collectLatest { (bands, graphicEnabled) ->
+                // AudioEngine skips bands whose gain is unchanged, so dragging one band
+                // only issues a single native DSP call instead of 8.
                 bands.forEachIndexed { index, value ->
-                    // Convert -1f..1f to -15dB..+15dB
-                    audioEngine?.setEqBandLevel(index, value * 15f)
+                    val effectiveGain = if (graphicEnabled) value * 15f else 0f
+                    audioEngine?.setEqBandLevel(index, effectiveGain)
                 }
             }
         }
@@ -63,6 +127,20 @@ class EqService : Service() {
         serviceScope.launch {
             EqRepository.isGlobalEqEnabled.collectLatest { enabled ->
                 audioEngine?.setGlobalEqEnabled(enabled)
+            }
+        }
+
+        // Keep foreground notification subtitle in sync with power state and active preset
+        serviceScope.launch {
+            combine(EqRepository.isGlobalEqEnabled, EqRepository.activePresetName) { enabled, preset ->
+                Pair(enabled, preset)
+            }
+                .distinctUntilChanged()
+                .drop(1) // startForeground already posted the initial notification
+                .debounce(500L) // never hit NotificationManager IPC mid-gesture
+                .collectLatest { (enabled, preset) ->
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.notify(1, createNotification(enabled, preset))
             }
         }
 
@@ -134,14 +212,23 @@ class EqService : Service() {
             val action = it.getStringExtra("ACTION")
             val sessionId = it.getIntExtra("SESSION_ID", -1)
 
-            if (sessionId != -1) {
+            if (sessionId > 0) {
                 when (action) {
                     "android.media.action.OPEN_AUDIO_EFFECT_CONTROL" -> {
                         Log.d("Eqking", "EqService Received New Session: $sessionId")
+                        sessionCount++
+                        // A real session arrived — retire the global session 0 fallback to
+                        // avoid double-processing audio.
+                        if (isGlobalFallbackActive) {
+                            audioEngine?.detachFromSession(0)
+                            isGlobalFallbackActive = false
+                            Log.d("Eqking", "Retired global session 0 fallback for real session $sessionId")
+                        }
                         audioEngine?.attachToSession(sessionId)
                     }
                     "android.media.action.CLOSE_AUDIO_EFFECT_CONTROL" -> {
                         Log.d("Eqking", "EqService Closing Session: $sessionId")
+                        sessionCount = maxOf(0, sessionCount - 1)
                         audioEngine?.detachFromSession(sessionId)
                     }
                 }
@@ -155,6 +242,8 @@ class EqService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        WidgetUpdateManager.stop()
+        try { runtimeAudioReceiver?.let { unregisterReceiver(it) } } catch (e: Exception) {}
         audioEngine?.release()
         serviceScope.cancel()
     }
@@ -173,12 +262,28 @@ class EqService : Service() {
         }
     }
 
-    private fun createNotification(): Notification {
+    private fun createNotification(isEnabled: Boolean = true, presetName: String = "Flat"): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val statusText = if (isEnabled) {
+            "High-Res Audio Engine Active · $presetName"
+        } else {
+            "Audio Engine Bypassed · Tap to open"
+        }
         return NotificationCompat.Builder(this, "EQ_CHANNEL")
             .setContentTitle("Eqking")
-            .setContentText("High-Res Audio Engine is active")
-            .setSmallIcon(android.R.drawable.ic_media_play) 
+            .setContentText(statusText)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .setSilent(true)
             .build()
     }
 }

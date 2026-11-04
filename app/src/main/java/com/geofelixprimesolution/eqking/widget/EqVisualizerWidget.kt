@@ -33,6 +33,7 @@ class EqVisualizerWidget : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager,
             widgetId: Int
         ) {
+            EqRepository.init(context)
             val options = appWidgetManager.getAppWidgetOptions(widgetId)
             val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
             val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
@@ -41,7 +42,7 @@ class EqVisualizerWidget : AppWidgetProvider() {
             val heightPx = (minH * density).toInt().coerceAtLeast(120)
 
             val bands = EqRepository.bands.value
-            val presetName = EqRepository.activePresetName.value ?: "Custom"
+            val presetName = EqRepository.activePresetName.value
 
             val waveform = WidgetUtils.drawEqWaveform(bands, widthPx, heightPx)
 

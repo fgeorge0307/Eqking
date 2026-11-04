@@ -5,8 +5,13 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class LibraryTrack(val id: Long, val title: String, val artist: String, val albumId: Long, val album: String, val uri: Uri, val durationMs: Long)
+@Immutable
 data class LibraryAlbum(val id: Long, val album: String, val artist: String, val trackCount: Int, val albumArtUri: Uri)
+@Immutable
 data class LibraryArtist(val id: Long, val artist: String, val trackCount: Int, val albumCount: Int)
 
 class LocalMusicRepository(private val context: Context) {

@@ -41,6 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.geofelixprimesolution.eqking.ui.theme.dynamicSp
+import android.content.res.Configuration
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 
 private const val PREFS_NAME = "eqking_prefs"
 private const val PREFS_KEY_ONBOARDING = "onboarding_complete"
@@ -73,6 +78,8 @@ fun OnboardingScreen(onComplete: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var currentPage by remember { mutableIntStateOf(0) }
+    val scrollState = rememberScrollState()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val pages = listOf(
         OnboardingPage(
@@ -119,11 +126,12 @@ fun OnboardingScreen(onComplete: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(scrollState)
                 .padding(horizontal = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(if (isLandscape) 16.dp else 48.dp))
 
             // ── Animated page content ──
             AnimatedContent(
@@ -135,13 +143,13 @@ fun OnboardingScreen(onComplete: () -> Unit) {
                 label = "page"
             ) { pageIndex ->
                 val page = pages[pageIndex]
-                PageContent(page = page)
+                PageContent(page = page, compact = isLandscape)
             }
 
             // ── Dot indicators ──
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(vertical = 32.dp)
+                modifier = Modifier.padding(vertical = if (isLandscape) 16.dp else 32.dp)
             ) {
                 pages.indices.forEach { i ->
                     val width by animateFloatAsState(
@@ -164,7 +172,7 @@ fun OnboardingScreen(onComplete: () -> Unit) {
             // ── Action buttons ──
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(bottom = 40.dp)
+                modifier = Modifier.padding(bottom = if (isLandscape) 16.dp else 40.dp)
             ) {
                 if (currentPage == 1) {
                     // Notification Listener permission requires a Settings deep-link
@@ -244,16 +252,19 @@ fun OnboardingScreen(onComplete: () -> Unit) {
 }
 
 @Composable
-private fun PageContent(page: OnboardingPage) {
+private fun PageContent(page: OnboardingPage, compact: Boolean = false) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth()
     ) {
         // Icon circle with glow
+        val iconCircleSize = if (compact) 80.dp else 120.dp
+        val iconInnerSize  = if (compact) 54.dp else 80.dp
+        val iconSize       = if (compact) 28.dp else 40.dp
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(120.dp)
+                .size(iconCircleSize)
                 .shadow(
                     elevation = 32.dp,
                     shape = CircleShape,
@@ -264,19 +275,19 @@ private fun PageContent(page: OnboardingPage) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(80.dp)
+                    .size(iconInnerSize)
                     .background(page.accentColor.copy(alpha = 0.25f), CircleShape)
             ) {
                 Icon(
                     imageVector = page.icon,
                     contentDescription = null,
                     tint = page.accentColor,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(iconSize)
                 )
             }
         }
 
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(if (compact) 16.dp else 40.dp))
 
         // Subtitle badge
         Surface(
@@ -312,7 +323,7 @@ private fun PageContent(page: OnboardingPage) {
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White.copy(alpha = 0.6f),
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp
+            lineHeight = 22.dynamicSp()
         )
     }
 }
