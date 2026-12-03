@@ -4,10 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,67 +13,54 @@ import org.junit.Test
 class TidalManagerTest {
 
     @Test
-    fun getAuthorizationUrl_shouldReturnCorrectFormat() {
-        val url = TidalManager.getAuthorizationUrl()
-
-        assertTrue(
-            "URL is missing key parameters.",
-            url.contains("client_id=${TidalManager.CLIENT_ID}") &&
-                url.contains("redirect_uri=${TidalManager.REDIRECT_URI}")
-        )
+    fun scopes_containOfficialThirdPartyScopesAndNoInternalScopes() {
+        assertTrue(TidalManager.SCOPES.contains("user.read"))
+        assertTrue(TidalManager.SCOPES.contains("collection.read"))
+        assertTrue(TidalManager.SCOPES.contains("playlists.read"))
+        assertTrue(TidalManager.SCOPES.contains("playback"))
+        assertTrue(TidalManager.SCOPES.contains("search.read"))
+        assertFalse("Internal scope r_usr must not be requested", TidalManager.SCOPES.contains("r_usr"))
+        assertFalse("Internal scope w_usr must not be requested", TidalManager.SCOPES.contains("w_usr"))
     }
 
     @Test
-    fun isConfigured_returnsFalseForPlaceholderClientId() {
+    fun isConfigured_returnsFalseWhenNoClientIdConfigured() {
         assertFalse(TidalManager.isConfigured())
         assertFalse(DeezerManager.isConfigured())
     }
 
     @Test
-    fun extractCodeFromIntent_shouldExtractCodeFromValidUri() {
+    fun extractLoginQueryFromIntent_extractsFullEncodedQueryFromValidTidalRedirect() {
         val mockUri = mockk<Uri>()
         every { mockUri.scheme } returns "eqking"
         every { mockUri.host } returns "tidal-callback"
-        every { mockUri.getQueryParameter("code") } returns "TESTCODE123"
+        every { mockUri.encodedQuery } returns "code=ABC_123&state=XYZ_STATE"
 
         val mockIntent = mockk<Intent>()
         every { mockIntent.data } returns mockUri
 
-        val extractedCode = TidalManager.extractCodeFromIntent(mockIntent)
-        assertEquals("TESTCODE123", extractedCode)
+        val extracted = TidalManager.extractLoginQueryFromIntent(mockIntent)
+        assertEquals("code=ABC_123&state=XYZ_STATE", extracted)
     }
 
     @Test
-    fun extractCodeFromIntent_shouldReturnNullForInvalidUri() {
-        val mockUri = mockk<Uri>()
-        every { mockUri.scheme } returns "http"
-        every { mockUri.host } returns "example.com"
+    fun extractLoginQueryFromIntent_returnsNullForOtherHostsOrBlankQuery() {
+        val wrongHostUri = mockk<Uri>()
+        every { wrongHostUri.scheme } returns "eqking"
+        every { wrongHostUri.host } returns "callback"
+        every { wrongHostUri.encodedQuery } returns "code=123"
 
-        val mockIntent = mockk<Intent>()
-        every { mockIntent.data } returns mockUri
+        val wrongHostIntent = mockk<Intent>()
+        every { wrongHostIntent.data } returns wrongHostUri
+        assertNull(TidalManager.extractLoginQueryFromIntent(wrongHostIntent))
 
-        val extractedCode = TidalManager.extractCodeFromIntent(mockIntent)
-        assertNull(extractedCode)
-    }
+        val blankQueryUri = mockk<Uri>()
+        every { blankQueryUri.scheme } returns "eqking"
+        every { blankQueryUri.host } returns "tidal-callback"
+        every { blankQueryUri.encodedQuery } returns ""
 
-    @Test
-    fun exchangeCodeForTokens_shouldSucceedWithValidCode() = runBlocking {
-        val validCode = "VALIDTESTCODE"
-
-        val result = TidalManager.exchangeCodeForTokens(validCode)
-
-        assertNotNull("Token exchange should return a result.", result)
-        val (accessToken, refreshToken) = result!!
-        assertTrue("Access token must not be blank.", accessToken.isNotBlank())
-        assertTrue("Refresh token must not be blank.", refreshToken.isNotBlank())
-    }
-
-    @Test
-    fun exchangeCodeForTokens_shouldFailWithInvalidCode() = runBlocking {
-        val invalidCode = ""
-
-        val result = TidalManager.exchangeCodeForTokens(invalidCode)
-
-        assertNull("Token exchange should fail and return null for empty code.", result)
+        val blankQueryIntent = mockk<Intent>()
+        every { blankQueryIntent.data } returns blankQueryUri
+        assertNull(TidalManager.extractLoginQueryFromIntent(blankQueryIntent))
     }
 }

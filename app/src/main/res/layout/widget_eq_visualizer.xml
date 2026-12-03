@@ -21,7 +21,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Eqking"
+            android:text="@string/app_name"
             android:textColor="#FFFFFFFF"
             android:textSize="13sp"
             android:fontFamily="sans-serif-medium"
@@ -31,7 +31,7 @@
             android:id="@+id/tv_preset_name"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Custom"
+            android:text="@string/widget_preset_custom"
             android:textColor="#80FFFFFF"
             android:textSize="11sp"
             android:background="@drawable/widget_badge_background"
@@ -48,7 +48,7 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:scaleType="fitXY"
-        android:contentDescription="EQ Waveform" />
+        android:contentDescription="@string/widget_eq_waveform_desc" />
 
     <!-- Band Labels -->
     <LinearLayout
@@ -58,29 +58,29 @@
         android:layout_marginTop="4dp">
 
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="60" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_60" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="170" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_170" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="310" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_310" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="600" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_600" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="1K" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_1k" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="3K" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_3k" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="6K" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_6k" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
         <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:text="16K" android:textColor="#60FFFFFF"
-            android:textSize="9sp" android:gravity="center" />
+            android:layout_weight="1" android:text="@string/widget_band_16k" android:textColor="#60FFFFFF"
+            android:textSize="11sp" android:gravity="center" />
     </LinearLayout>
 
 </LinearLayout>

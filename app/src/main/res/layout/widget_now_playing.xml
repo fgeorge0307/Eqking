@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -15,7 +16,7 @@
         android:layout_height="60dp"
         android:scaleType="centerCrop"
         android:background="@drawable/widget_album_art_background"
-        android:contentDescription="Album Art" />
+        android:contentDescription="@string/widget_album_art_desc" />
 
     <!-- Track Info -->
     <LinearLayout
@@ -30,16 +31,16 @@
             android:id="@+id/tv_source_app"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Eqking"
+            android:text="@string/app_name"
             android:textColor="#80FFFFFF"
-            android:textSize="10sp"
+            android:textSize="11sp"
             android:fontFamily="sans-serif" />
 
         <TextView
             android:id="@+id/tv_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Not Playing"
+            android:text="@string/widget_not_playing"
             android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:fontFamily="sans-serif-medium"
@@ -51,7 +52,7 @@
             android:id="@+id/tv_artist"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Open a music app to begin"
+            android:text="@string/widget_open_music_app_hint"
             android:textColor="#80FFFFFF"
             android:textSize="12sp"
             android:maxLines="1"
@@ -84,8 +85,9 @@
             android:layout_height="36dp"
             android:src="@drawable/ic_widget_skip_previous"
             android:tint="#FFFFFFFF"
+            tools:ignore="UseAppTint"
             android:background="@android:color/transparent"
-            android:contentDescription="Previous" />
+            android:contentDescription="@string/widget_action_previous_desc" />
 
         <ImageButton
             android:id="@+id/btn_play_pause"
@@ -93,8 +95,9 @@
             android:layout_height="44dp"
             android:src="@drawable/ic_widget_play"
             android:tint="#FFFFFFFF"
+            tools:ignore="UseAppTint"
             android:background="@drawable/widget_play_button_background"
-            android:contentDescription="Play/Pause"
+            android:contentDescription="@string/widget_action_play_pause_desc"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp" />
 
@@ -104,8 +107,9 @@
             android:layout_height="36dp"
             android:src="@drawable/ic_widget_skip_next"
             android:tint="#FFFFFFFF"
+            tools:ignore="UseAppTint"
             android:background="@android:color/transparent"
-            android:contentDescription="Next" />
+            android:contentDescription="@string/widget_action_next_desc" />
     </LinearLayout>
 
 </LinearLayout>

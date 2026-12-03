@@ -1,166 +1,299 @@
 package com.geofelixprimesolution.eqking.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
 import android.widget.RemoteViews
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.ColorFilter
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionStartActivity
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.background
+import androidx.glance.currentState
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.size
+import androidx.glance.layout.width
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
 import com.geofelixprimesolution.eqking.MainActivity
 import com.geofelixprimesolution.eqking.R
 import com.geofelixprimesolution.eqking.audio.MediaPlaybackState
 
 /**
- * Home screen widget that shows Now Playing info and media controls.
- * The widget is updated whenever the WidgetUpdateService pushes new
- * MediaPlaybackState to it via [notifyAll].
+ * Jetpack Glance receiver preserving the [NowPlayingWidget] component name.
+ * Replaces exported custom broadcast actions with Glance [ActionCallback]s.
  */
-class NowPlayingWidget : AppWidgetProvider() {
+class NowPlayingWidget : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = NowPlayingGlanceWidget()
 
     companion object {
-        const val ACTION_PLAY_PAUSE = "com.geofelixprimesolution.eqking.widget.ACTION_PLAY_PAUSE"
-        const val ACTION_SKIP_NEXT = "com.geofelixprimesolution.eqking.widget.ACTION_SKIP_NEXT"
-        const val ACTION_SKIP_PREV = "com.geofelixprimesolution.eqking.widget.ACTION_SKIP_PREV"
-
-        fun updateWidget(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            widgetId: Int
-        ) {
-            val state = MediaPlaybackState.nowPlaying.value
-            val views = RemoteViews(context.packageName, R.layout.widget_now_playing)
-
-            // Track info
-            val title = state.title.takeIf { it.isNotEmpty() } ?: "Not Playing"
-            val artist = state.artist.takeIf { it.isNotEmpty() } ?: "Open a music app to begin"
-            val source = state.sourceApp.takeIf { it.isNotEmpty() } ?: "Eqking"
-
-            views.setTextViewText(R.id.tv_title, title)
-            views.setTextViewText(R.id.tv_artist, artist)
-            views.setTextViewText(R.id.tv_source_app, source)
-
-            // Progress bar
-            val progress = if (state.durationMs > 0)
-                ((state.positionMs.toFloat() / state.durationMs) * 1000).toInt()
-            else 0
-            views.setProgressBar(R.id.pb_progress, 1000, progress, false)
-
-            // Album art (use scaled version or placeholder square)
-            val albumBitmap = state.albumArt?.let { art ->
-                val size = 160
-                Bitmap.createScaledBitmap(art, size, size, true)
-            } ?: makeAlbumArtPlaceholder(160)
-            views.setImageViewBitmap(R.id.iv_album_art, roundAlbumArt(albumBitmap, 24f))
-
-            // Play/Pause icon
-            val playPauseIcon = if (state.isPlaying)
-                R.drawable.ic_widget_pause
-            else
-                R.drawable.ic_widget_play
-            views.setImageViewResource(R.id.btn_play_pause, playPauseIcon)
-
-            // Control PendingIntents
-            views.setOnClickPendingIntent(
-                R.id.btn_play_pause,
-                buildActionIntent(context, ACTION_PLAY_PAUSE, widgetId)
-            )
-            views.setOnClickPendingIntent(
-                R.id.btn_next,
-                buildActionIntent(context, ACTION_SKIP_NEXT, widgetId)
-            )
-            views.setOnClickPendingIntent(
-                R.id.btn_previous,
-                buildActionIntent(context, ACTION_SKIP_PREV, widgetId)
-            )
-
-            // Tap widget to open app
-            val launchIntent = Intent(context, MainActivity::class.java)
-            val launchPi = PendingIntent.getActivity(
-                context, widgetId, launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.widget_root, launchPi)
-
-            appWidgetManager.updateAppWidget(widgetId, views)
+        suspend fun notifyAll(context: Context) {
+            NowPlayingGlanceWidget.pushUpdate(context)
         }
+    }
+}
 
-        fun notifyAll(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidget::class.java))
-            if (ids.isNotEmpty()) {
-                for (id in ids) updateWidget(context, manager, id)
+class NowPlayingGlanceWidget : GlanceAppWidget() {
+
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
+    override val sizeMode: SizeMode = SizeMode.Responsive(RESPONSIVE_BUCKETS)
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val initialMedia = MediaPlaybackState.nowPlaying.value
+        var cachedRevision = -1
+        var cachedArt = WidgetBitmapUtils.createBoundedAlbumArt(
+            context = context,
+            source = initialMedia.albumArt,
+            maxSizeDp = 72,
+            distinctImageCount = 1
+        )
+
+        provideContent {
+            val prefs = currentState<Preferences>()
+            val liveMedia by MediaPlaybackState.nowPlaying.collectAsState()
+            val revision = prefs[KEY_REVISION] ?: 0
+            val title = prefs[KEY_TITLE]?.ifBlank { null }
+                ?: liveMedia.title.ifBlank { context.getString(R.string.widget_not_playing) }
+            val artist = prefs[KEY_ARTIST]?.ifBlank { null }
+                ?: liveMedia.artist.ifBlank { context.getString(R.string.widget_open_music_app_hint) }
+            val source = prefs[KEY_SOURCE]?.ifBlank { null }
+                ?: liveMedia.sourceApp.ifBlank { context.getString(R.string.app_name) }
+            val isPlaying = prefs[KEY_IS_PLAYING] ?: liveMedia.isPlaying
+
+            if (revision != cachedRevision) {
+                cachedRevision = revision
+                cachedArt = WidgetBitmapUtils.createBoundedAlbumArt(
+                    context = context,
+                    source = liveMedia.albumArt,
+                    maxSizeDp = 72,
+                    distinctImageCount = 1
+                )
             }
-        }
 
-        private fun buildActionIntent(context: Context, action: String, widgetId: Int): PendingIntent {
-            val intent = Intent(context, NowPlayingWidget::class.java).apply {
-                this.action = action
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            GlanceTheme {
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .cornerRadius(24.dp)
+                        .background(GlanceTheme.colors.widgetBackground)
+                        .clickable(actionStartActivity<MainActivity>())
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            provider = ImageProvider(cachedArt),
+                            contentDescription = context.getString(R.string.widget_album_art_desc),
+                            contentScale = ContentScale.Crop,
+                            modifier = GlanceModifier.size(64.dp).cornerRadius(14.dp)
+                        )
+
+                        Spacer(modifier = GlanceModifier.width(12.dp))
+
+                        Column(modifier = GlanceModifier.defaultWeight()) {
+                            Text(
+                                text = source.uppercase(),
+                                style = TextStyle(
+                                    color = GlanceTheme.colors.primary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = title,
+                                style = TextStyle(
+                                    color = GlanceTheme.colors.onSurface,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = artist,
+                                style = TextStyle(
+                                    color = GlanceTheme.colors.onSurfaceVariant,
+                                    fontSize = 12.sp
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = GlanceModifier.height(8.dp))
+
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = GlanceModifier
+                                .size(40.dp)
+                                .cornerRadius(20.dp)
+                                .clickable(actionRunCallback<WidgetSkipPreviousAction>()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                provider = ImageProvider(R.drawable.ic_widget_skip_previous),
+                                contentDescription = context.getString(R.string.widget_action_previous_desc),
+                                colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurface),
+                                modifier = GlanceModifier.size(22.dp)
+                            )
+                        }
+
+                        Spacer(modifier = GlanceModifier.width(16.dp))
+
+                        Box(
+                            modifier = GlanceModifier
+                                .size(44.dp)
+                                .cornerRadius(22.dp)
+                                .background(GlanceTheme.colors.primary)
+                                .clickable(actionRunCallback<WidgetPlayPauseAction>()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                provider = ImageProvider(
+                                    if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+                                ),
+                                contentDescription = context.getString(R.string.widget_action_play_pause_desc),
+                                colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimary),
+                                modifier = GlanceModifier.size(22.dp)
+                            )
+                        }
+
+                        Spacer(modifier = GlanceModifier.width(16.dp))
+
+                        Box(
+                            modifier = GlanceModifier
+                                .size(40.dp)
+                                .cornerRadius(20.dp)
+                                .clickable(actionRunCallback<WidgetSkipNextAction>()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                provider = ImageProvider(R.drawable.ic_widget_skip_next),
+                                contentDescription = context.getString(R.string.widget_action_next_desc),
+                                colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurface),
+                                modifier = GlanceModifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
             }
-            return PendingIntent.getBroadcast(
-                context,
-                widgetId * 10 + action.hashCode(),
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
-
-        private fun makeAlbumArtPlaceholder(size: Int): Bitmap {
-            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            canvas.drawColor(Color.parseColor("#1A09090B"))
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#40FFFFFF")
-                textSize = size * 0.35f
-                textAlign = Paint.Align.CENTER
-            }
-            canvas.drawText("♪", size / 2f, size / 2f + paint.textSize / 3, paint)
-            return bmp
-        }
-
-        private fun roundAlbumArt(src: Bitmap, cornerDp: Float): Bitmap {
-            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
-            canvas.drawRoundRect(RectF(0f, 0f, src.width.toFloat(), src.height.toFloat()), cornerDp, cornerDp, paint)
-            return out
         }
     }
 
-    override fun onUpdate(
+    override fun onCompositionError(
         context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
-    ) {
-        for (id in appWidgetIds) {
-            updateWidget(context, appWidgetManager, id)
-        }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_PLAY_PAUSE -> MediaPlaybackState.togglePlayPause()
-            ACTION_SKIP_NEXT -> MediaPlaybackState.skipNext()
-            ACTION_SKIP_PREV -> MediaPlaybackState.skipPrevious()
-        }
-        // Refresh all widgets after the action
-        notifyAll(context)
-    }
-
-    override fun onAppWidgetOptionsChanged(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
+        glanceId: GlanceId,
         appWidgetId: Int,
-        newOptions: android.os.Bundle
+        throwable: Throwable
     ) {
-        updateWidget(context, appWidgetManager, appWidgetId)
+        val fallback = RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
+            setTextViewText(android.R.id.text1, "Eqking Now Playing")
+        }
+        AppWidgetManager.getInstance(context).updateAppWidget(appWidgetId, fallback)
+    }
+
+    companion object {
+        val KEY_REVISION = intPreferencesKey("np_revision")
+        val KEY_TITLE = stringPreferencesKey("np_title")
+        val KEY_ARTIST = stringPreferencesKey("np_artist")
+        val KEY_SOURCE = stringPreferencesKey("np_source")
+        val KEY_IS_PLAYING = booleanPreferencesKey("np_playing")
+
+        private val RESPONSIVE_BUCKETS = setOf(
+            DpSize(180.dp, 110.dp),
+            DpSize(250.dp, 130.dp),
+            DpSize(360.dp, 160.dp)
+        )
+
+        suspend fun pushUpdate(context: Context) {
+            val widget = NowPlayingGlanceWidget()
+            val manager = GlanceAppWidgetManager(context)
+            val glanceIds = manager.getGlanceIds(NowPlayingGlanceWidget::class.java)
+            if (glanceIds.isEmpty()) return
+            val state = MediaPlaybackState.nowPlaying.value
+            for (glanceId in glanceIds) {
+                updateAppWidgetState(context, glanceId) { prefs ->
+                    prefs[KEY_REVISION] = (prefs[KEY_REVISION] ?: 0) + 1
+                    prefs[KEY_TITLE] = state.title
+                    prefs[KEY_ARTIST] = state.artist
+                    prefs[KEY_SOURCE] = state.sourceApp
+                    prefs[KEY_IS_PLAYING] = state.isPlaying
+                }
+                widget.update(context, glanceId)
+            }
+        }
+    }
+}
+
+class WidgetPlayPauseAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        MediaPlaybackState.togglePlayPause()
+        WidgetUpdateManager.pushNowPlayingUpdate(context)
+    }
+}
+
+class WidgetSkipNextAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        MediaPlaybackState.skipNext()
+        WidgetUpdateManager.pushNowPlayingUpdate(context)
+    }
+}
+
+class WidgetSkipPreviousAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        MediaPlaybackState.skipPrevious()
+        WidgetUpdateManager.pushNowPlayingUpdate(context)
     }
 }

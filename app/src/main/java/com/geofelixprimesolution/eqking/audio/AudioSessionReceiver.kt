@@ -16,21 +16,25 @@ import androidx.core.content.ContextCompat
  */
 class AudioSessionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
+        val action = intent.action ?: return
         val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
+        val packageName = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
 
-        // Validate intent action to prevent malicious broadcasts
-        val validActions = listOf(
-            "android.media.action.OPEN_AUDIO_EFFECT_CONTROL",
-            "android.media.action.CLOSE_AUDIO_EFFECT_CONTROL"
+        // Validate against official Android AudioEffect broadcast constants
+        val validActions = setOf(
+            AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION,
+            AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION
         )
 
         if (action in validActions && sessionId > 0) {
             // Forward this data to our running EqService so it can instantiate
-            // the DynamicsProcessing and LoudnessEnhancer on the correct ID.
+            // the EQ and DSP effects on the exact app Audio Session ID.
             val serviceIntent = Intent(context, EqService::class.java).apply {
-                putExtra("ACTION", action)
-                putExtra("SESSION_ID", sessionId)
+                putExtra(EXTRA_ACTION, action)
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                if (!packageName.isNullOrBlank()) {
+                    putExtra(EXTRA_PACKAGE_NAME, packageName)
+                }
             }
             try {
                 ContextCompat.startForegroundService(context, serviceIntent)
@@ -38,5 +42,11 @@ class AudioSessionReceiver : BroadcastReceiver() {
                 Log.e("Eqking", "Failed to forward Audio Session to EqService", e)
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_ACTION = "ACTION"
+        const val EXTRA_SESSION_ID = "SESSION_ID"
+        const val EXTRA_PACKAGE_NAME = "PACKAGE_NAME"
     }
 }

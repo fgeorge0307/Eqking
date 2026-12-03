@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "642901631790",
+    "project_id": "eqking-audio",
+    "storage_bucket": "eqking-audio.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:642901631790:android:21eeb891611f1ae44cd0bf",
+        "android_client_info": {
+          "package_name": "com.geofelixprimesolution.eqking"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDxm3fzLKJkQ5HXIJ9-1gYY2wlgrQjTngY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

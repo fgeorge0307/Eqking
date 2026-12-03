@@ -1,9 +1,15 @@
 package com.geofelixprimesolution.eqking.ui.library
 
 import android.Manifest
+import android.app.Activity
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.app.ActivityCompat
+import androidx.core.net.toUri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -16,6 +22,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.lazy.items
@@ -25,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -36,10 +45,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
-import androidx.activity.compose.BackHandler
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -69,15 +84,28 @@ import com.geofelixprimesolution.eqking.streaming.SpotifyPlaylist
 import com.geofelixprimesolution.eqking.streaming.SpotifyRepository
 import com.geofelixprimesolution.eqking.streaming.SpotifyManager
 import com.geofelixprimesolution.eqking.streaming.StreamingAuthState
+import com.geofelixprimesolution.eqking.streaming.TidalManager
+import com.geofelixprimesolution.eqking.streaming.TidalRepository
+import com.geofelixprimesolution.eqking.ui.streaming.TidalClientIdDialog
 import com.geofelixprimesolution.eqking.ui.theme.pressScale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+private fun android.content.Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     paddingValues: PaddingValues
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val activity = remember(context) { context.findActivity() }
     
     val requiredPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -88,28 +116,51 @@ fun LibraryScreen(
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, requiredPermission) == PackageManager.PERMISSION_GRANTED)
     }
+    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
         hasPermission = isGranted
-    }
-
-    LaunchedEffect(Unit) {
-        if (!hasPermission) {
-            permissionLauncher.launch(requiredPermission)
-        }
+        permissionRequestedOnce = true
     }
 
     if (!hasPermission) {
-        Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val permanentlyDenied = permissionRequestedOnce && activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(activity, requiredPermission)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = 420.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.height(16.dp))
-                Text("Storage Permission Required", style = MaterialTheme.typography.titleLarge)
+                Text("Storage Permission Required", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Eqking needs access to your local music library.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (permanentlyDenied) "Audio library access was denied. Enable Music & Audio permission in App Settings."
+                    else "Eqking needs access to your local music library.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
                 Spacer(modifier = Modifier.height(24.dp))
-                Button(onClick = { permissionLauncher.launch(requiredPermission) }) {
-                    Text("Grant Permission")
+                Button(
+                    onClick = {
+                        if (permanentlyDenied) {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                        } else {
+                            permissionLauncher.launch(requiredPermission)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (permanentlyDenied) "Open App Settings" else "Grant Permission")
                 }
             }
         }
@@ -129,17 +180,22 @@ fun LibraryScreen(
     
     var isLoading by remember { mutableStateOf(true) }
 
-    // Spotify state from the repository singleton
+    // Spotify & TIDAL state from repository singletons
     val spotifyTracks by SpotifyRepository.tracks.collectAsState()
     val spotifyPlaylists by SpotifyRepository.playlists.collectAsState()
     val isSpotifyDataLoading by SpotifyRepository.isLoading.collectAsState()
+    val tidalTracks by TidalRepository.tracks.collectAsState()
+    val isTidalDataLoading by TidalRepository.isLoading.collectAsState()
+    var showTidalSetupDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            tracks = repository.getTracks()
-            albums = repository.getAlbums()
-            artists = repository.getArtists()
+        val (loadedTracks, loadedAlbums, loadedArtists) = withContext(Dispatchers.IO) {
+            val t = repository.getTracks()
+            Triple(t, repository.getAlbums(t), repository.getArtists(t))
         }
+        tracks = loadedTracks
+        albums = loadedAlbums
+        artists = loadedArtists
         isLoading = false
     }
 
@@ -148,13 +204,30 @@ fun LibraryScreen(
         if (isSpotifyConnected) {
             val token = StreamingAuthState.spotifyAccessToken.value
             if (token.isEmpty()) {
-                // Connected flag without a real token — clear so the chip
-                // shows disconnected and the user is prompted to re-auth.
                 StreamingAuthState.setSpotifyConnected(context, false)
             } else if (SpotifyRepository.tracks.value.isEmpty() && !SpotifyRepository.isLoading.value) {
                 SpotifyRepository.loadLibrary(context, token)
             }
         }
+    }
+
+    // Auto-load TIDAL library when connected
+    LaunchedEffect(isTidalConnected) {
+        if (isTidalConnected && TidalRepository.tracks.value.isEmpty() && !TidalRepository.isLoading.value) {
+            TidalRepository.loadLibrary(context)
+        }
+    }
+
+    if (showTidalSetupDialog) {
+        TidalClientIdDialog(
+            context = context,
+            onDismiss = { showTidalSetupDialog = false },
+            onSavedAndConnect = {
+                TidalManager.createAuthorizationUri(context)?.let { uri ->
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+                }
+            }
+        )
     }
 
     val tabs = listOf("Songs", "Albums", "Artists", "Playlists")
@@ -175,16 +248,26 @@ fun LibraryScreen(
                 if (playlists.isEmpty()) {
                     Text("No playlists available. Please create one first.", style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    LazyColumn {
-                        items(playlists, key = { it.id }) { playlist ->
-                            Text(
-                                text = playlist.name,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    libraryViewModel.addTrackToPlaylist(playlist.id, activeTrack)
-                                    trackToAdd = null
-                                }.padding(vertical = 12.dp),
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(playlists, key = { it.id }, contentType = { "playlist_dialog_row" }) { playlist ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        libraryViewModel.addTrackToPlaylist(playlist.id, activeTrack)
+                                        trackToAdd = null
+                                    }
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = playlist.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -196,56 +279,111 @@ fun LibraryScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0A)).padding(paddingValues)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "My Library",
-                style = MaterialTheme.typography.displayMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-            // Streaming Integration Chips
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    modifier = Modifier.clip(CircleShape).background(if (isSpotifyConnected) Color(0xFF1DB954) else Color(0xFF1DB954).copy(alpha = 0.2f))
-                    .clickable { 
-                        if (!isSpotifyConnected) {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(SpotifyManager.getAuthorizationUrl(context)))
-                            context.startActivity(intent)
-                        } else {
-                            StreamingAuthState.setSpotifyConnected(context, false)
-                            StreamingAuthState.clearSpotifyToken(context)
-                            SpotifyRepository.clear()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0A))
+            .padding(paddingValues),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(modifier = Modifier.fillMaxSize().widthIn(max = 840.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "My Library",
+                    style = MaterialTheme.typography.displayMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // Streaming Integration Chips — wraps cleanly on 360dp / 1.3x font scale with 48dp touch targets
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { role = Role.Button }
+                            .clickable {
+                                if (!isSpotifyConnected) {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        SpotifyManager.getAuthorizationUrl(context).toUri()
+                                    )
+                                    context.startActivity(intent)
+                                } else {
+                                    StreamingAuthState.setSpotifyConnected(context, false)
+                                    StreamingAuthState.clearSpotifyToken(context)
+                                    SpotifyRepository.clear()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSpotifyConnected) Color(0xFF1DB954)
+                                    else Color(0xFF1DB954).copy(alpha = 0.2f)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                if (isSpotifyConnected) "Spotify ✓" else "Spotify",
+                                color = if (isSpotifyConnected) Color.Black else Color(0xFF1DB954),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.dynamicSp(),
+                                maxLines = 1
+                            )
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text(if (isSpotifyConnected) "Spotify ✓" else "Spotify", color = if (isSpotifyConnected) Color.Black else Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 12.dynamicSp()) }
-                
-                // NOTE: Tidal/Deezer OAuth is a stub (placeholder client IDs, no real token
-                // exchange) — launching it would either fail or fake a "connected" state that
-                // does nothing underneath. Disabled with a "coming soon" toast until a real
-                // integration lands, instead of presenting a broken connect flow.
-                Box(
-                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.1f))
-                    .clickable {
-                        android.widget.Toast.makeText(context, "Tidal integration coming soon", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("Tidal", color = Color.White.copy(alpha = 0.5f), fontWeight = FontWeight.Bold, fontSize = 12.dynamicSp()) }
 
-                Box(
-                    modifier = Modifier.clip(CircleShape).background(Color(0xFFFEAA2D).copy(alpha = 0.2f))
-                    .clickable {
-                        android.widget.Toast.makeText(context, "Deezer integration coming soon", android.widget.Toast.LENGTH_SHORT).show()
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { role = Role.Button }
+                            .clickable {
+                                if (!isTidalConnected) {
+                                    val authUri = TidalManager.createAuthorizationUri(context)
+                                    if (authUri != null) {
+                                        context.startActivity(
+                                            android.content.Intent(android.content.Intent.ACTION_VIEW, authUri)
+                                        )
+                                    } else {
+                                        showTidalSetupDialog = true
+                                    }
+                                } else {
+                                    coroutineScope.launch { TidalRepository.disconnect(context) }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (isTidalConnected) Color(0xFF00E5FF)
+                                    else Color(0xFF00E5FF).copy(alpha = 0.16f)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                if (isTidalConnected) "TIDAL ✓" else "TIDAL",
+                                color = if (isTidalConnected) Color.Black else Color(0xFF00E5FF),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.dynamicSp(),
+                                maxLines = 1
+                            )
+                        }
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text("Deezer", color = Color(0xFFFEAA2D).copy(alpha = 0.5f), fontWeight = FontWeight.Bold, fontSize = 12.dynamicSp()) }
+                }
             }
-        }
 
         ScrollableTabRow(
             selectedTabIndex = pagerState.currentPage,
@@ -284,31 +422,31 @@ fun LibraryScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            return
-        }
-
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.weight(1f)
-        ) { page ->
-            when (page) {
-                0 -> SongsList(tracks, spotifyTracks, isSpotifyDataLoading) { trackToAdd = it }
-                1 -> {
-                    if (selectedAlbum != null) {
-                        AlbumDetailScreen(selectedAlbum!!, tracks, libraryViewModel, onBack = { selectedAlbum = null }, onTrackAddClick = { trackToAdd = it })
-                    } else {
-                        AlbumsGrid(albums) { selectedAlbum = it }
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f)
+            ) { page ->
+                when (page) {
+                    0 -> SongsList(tracks, spotifyTracks, isSpotifyDataLoading, tidalTracks, isTidalDataLoading) { trackToAdd = it }
+                    1 -> {
+                        if (selectedAlbum != null) {
+                            AlbumDetailScreen(selectedAlbum!!, tracks, libraryViewModel, onBack = { selectedAlbum = null }, onTrackAddClick = { trackToAdd = it })
+                        } else {
+                            AlbumsGrid(albums) { selectedAlbum = it }
+                        }
                     }
-                }
-                2 -> {
-                    if (selectedArtist != null) {
-                        ArtistDetailScreen(selectedArtist!!, albums, tracks, libraryViewModel, onBack = { selectedArtist = null }, onTrackAddClick = { trackToAdd = it })
-                    } else {
-                        ArtistsList(artists, albums) { selectedArtist = it }
+                    2 -> {
+                        if (selectedArtist != null) {
+                            ArtistDetailScreen(selectedArtist!!, albums, tracks, libraryViewModel, onBack = { selectedArtist = null }, onTrackAddClick = { trackToAdd = it })
+                        } else {
+                            ArtistsList(artists, albums) { selectedArtist = it }
+                        }
                     }
+                    3 -> PlaylistsScreen(libraryViewModel, isSpotifyConnected, isTidalConnected, isDeezerConnected, spotifyPlaylists, isSpotifyDataLoading)
                 }
-                3 -> PlaylistsScreen(libraryViewModel, isSpotifyConnected, isTidalConnected, isDeezerConnected, spotifyPlaylists, isSpotifyDataLoading)
             }
+        }
         }
     }
 }
@@ -319,16 +457,19 @@ fun SongsList(
     localTracks: List<LibraryTrack>,
     spotifyTracks: List<LibraryTrack> = emptyList(),
     isSpotifyLoading: Boolean = false,
+    tidalTracks: List<LibraryTrack> = emptyList(),
+    isTidalLoading: Boolean = false,
     onTrackAddClick: (LibraryTrack) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val isSpotifyConnected by StreamingAuthState.isSpotifyConnected.collectAsState()
+    val isTidalConnected by StreamingAuthState.isTidalConnected.collectAsState()
 
     LazyColumn(contentPadding = PaddingValues(bottom = 80.dp)) {
         // ── Spotify Liked Songs ──────────────────────────────────────────────
         if (isSpotifyLoading && spotifyTracks.isEmpty()) {
-            item(key = "spotify_loading") {
+            item(key = "spotify_loading", contentType = "loading_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -344,26 +485,41 @@ fun SongsList(
             }
         } else if (isSpotifyConnected && spotifyTracks.isEmpty() && !isSpotifyLoading) {
             // Connected, finished loading, but nothing came back — show retry
-            item(key = "spotify_empty") {
+            item(key = "spotify_empty", contentType = "empty_state") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("🎵", fontSize = 36.dynamicSp())
-                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1DB954).copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LibraryMusic,
+                            contentDescription = null,
+                            tint = Color(0xFF1DB954),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         "Couldn’t load your Spotify library",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Check your connection or tap Retry.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.LightGray
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(
@@ -375,6 +531,7 @@ fun SongsList(
                                 }
                             }
                         },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954))
                     ) {
                         Text("Retry", color = Color.Black, fontWeight = FontWeight.Bold)
@@ -382,7 +539,7 @@ fun SongsList(
                 }
             }
         } else if (spotifyTracks.isNotEmpty()) {
-            item(key = "header_spotify") {
+            item(key = "header_spotify", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -407,14 +564,91 @@ fun SongsList(
                     )
                 }
             }
-            items(spotifyTracks, key = { "sp_${it.id}" }) { track ->
-                SpotifyTrackRow(track, context, onTrackAddClick)
+            items(spotifyTracks, key = { "sp_${it.uri}" }, contentType = { "spotify_track" }) { track ->
+                SpotifyTrackRow(track, spotifyTracks, context, onTrackAddClick)
+            }
+        }
+
+        // ── TIDAL Collection Tracks (Native In-App Media3 Streaming) ─────────
+        if (isTidalLoading && tidalTracks.isEmpty()) {
+            item(key = "tidal_loading", contentType = "loading_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF00E5FF),
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Loading TIDAL collection…", color = Color(0xFF00E5FF), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        } else if (isTidalConnected && tidalTracks.isNotEmpty()) {
+            item(key = "header_tidal", contentType = "section_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF00E5FF)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("T", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 11.dynamicSp())
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "My Collection · TIDAL HiFi",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFF00E5FF),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            items(tidalTracks, key = { "td_${it.uri}" }, contentType = { "tidal_track" }) { track ->
+                val artUrl = remember(track.albumId) { TidalRepository.albumArtCache[track.albumId] }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { TidalRepository.playTrackInApp(context, track, tidalTracks) }
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF102830)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (artUrl != null) {
+                            AsyncImage(
+                                model = artUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
+                            )
+                        } else {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color(0xFF00E5FF))
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(track.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF00E5FF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Stream in Eqking", tint = Color(0xFF00E5FF))
+                }
             }
         }
 
         // ── Local Songs ──────────────────────────────────────────────────────
-        if (spotifyTracks.isNotEmpty() && localTracks.isNotEmpty()) {
-            item(key = "header_local") {
+        if ((spotifyTracks.isNotEmpty() || tidalTracks.isNotEmpty()) && localTracks.isNotEmpty()) {
+            item(key = "header_local", contentType = "section_header") {
                 Text(
                     "On This Device",
                     style = MaterialTheme.typography.labelLarge,
@@ -424,10 +658,10 @@ fun SongsList(
                 )
             }
         }
-        items(localTracks, key = { it.id }) { track ->
+        items(localTracks, key = { it.id }, contentType = { "local_track" }) { track ->
             Row(
                 modifier = Modifier
-                    .animateItemPlacement()
+                    .animateItem()
                     .fillMaxWidth()
                     .clickable {
                         val queue = localTracks.dropWhile { it.id != track.id }
@@ -458,25 +692,18 @@ fun SongsList(
 @Composable
 private fun SpotifyTrackRow(
     track: LibraryTrack,
+    queue: List<LibraryTrack>,
     context: android.content.Context,
     onTrackAddClick: (LibraryTrack) -> Unit
 ) {
     val albumArtUrl = remember(track.albumId) { SpotifyRepository.albumArtCache[track.albumId] }
+    val coroutineScope = rememberCoroutineScope()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                val uri = track.uri
-                try {
-                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
-                } catch (e: Exception) {
-                    val trackId = uri.toString().removePrefix("spotify:track:")
-                    context.startActivity(
-                        android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://open.spotify.com/track/$trackId")
-                        )
-                    )
+                coroutineScope.launch {
+                    SpotifyRepository.playTrackInApp(context, track, queue)
                 }
             }
             .padding(horizontal = 24.dp, vertical = 12.dp),
@@ -512,17 +739,17 @@ private fun SpotifyTrackRow(
 @Composable
 fun AlbumsGrid(albums: List<LibraryAlbum>, onAlbumClick: (LibraryAlbum) -> Unit) {
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(minSize = 156.dp),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        items(albums, key = { it.id }) { album ->
+        items(albums, key = { it.id }, contentType = { "album_card" }) { album ->
             val interactionSource = remember { MutableInteractionSource() }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .animateItemPlacement()
+                    .animateItem()
                     .pressScale(interactionSource)
                     .clickable(interactionSource = interactionSource, indication = LocalIndication.current) { onAlbumClick(album) }
             ) {
@@ -561,12 +788,12 @@ fun AlbumsGrid(albums: List<LibraryAlbum>, onAlbumClick: (LibraryAlbum) -> Unit)
 @Composable
 fun ArtistsList(artists: List<LibraryArtist>, allAlbums: List<LibraryAlbum>, onArtistClick: (LibraryArtist) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(bottom = 80.dp)) {
-        items(artists, key = { it.id }) { artist ->
+        items(artists, key = { it.id }, contentType = { "artist_row" }) { artist ->
             Row(
-                modifier = Modifier.animateItemPlacement().fillMaxWidth().clickable { onArtistClick(artist) }.padding(horizontal = 24.dp, vertical = 16.dp),
+                modifier = Modifier.animateItem().fillMaxWidth().clickable { onArtistClick(artist) }.padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val artistImageUri = remember(artist.artist) {
+                val artistImageUri = remember(artist.artist, allAlbums) {
                     allAlbums.firstOrNull { it.artist == artist.artist }?.albumArtUri
                 }
                 if (artistImageUri != null) {
@@ -587,7 +814,7 @@ fun ArtistsList(artists: List<LibraryArtist>, allAlbums: List<LibraryAlbum>, onA
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(artist.artist, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${artist.albumCount} Albums • ${artist.trackCount} Tracks", style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
+                    Text("${artist.albumCount} Albums • ${artist.trackCount} Tracks", style = MaterialTheme.typography.bodyMedium, color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -624,13 +851,16 @@ fun PlaylistsScreen(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("New Playlist") },
             text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    singleLine = true,
-                    label = { Text("Playlist Name") },
-                    shape = RoundedCornerShape(12.dp)
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        singleLine = true,
+                        label = { Text("Playlist Name") },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = {
@@ -648,15 +878,24 @@ fun PlaylistsScreen(
     }
 
     if (playlists.isEmpty() && !isSpotifyConnected && !isTidalConnected) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null, modifier = Modifier.size(80.dp), tint = MaterialTheme.colorScheme.surfaceVariant)
                 Spacer(modifier = Modifier.height(16.dp))
-                Text("No Playlists Yet", style = MaterialTheme.typography.titleLarge)
+                Text("No Playlists Yet", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Tap the + button to create your first locally hosted Playlist.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Tap the + button to create your first locally hosted Playlist.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(24.dp))
-                Button(onClick = { showCreateDialog = true }) {
+                Button(
+                    onClick = { showCreateDialog = true },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Create Playlist")
                 }
             }
@@ -669,7 +908,7 @@ fun PlaylistsScreen(
             ) {
                 if (isSpotifyConnected) {
                     if (isSpotifyLoading && spotifyPlaylists.isEmpty()) {
-                        item(key = "sp_loading") {
+                        item(key = "sp_loading", contentType = "loading_row") {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                                 horizontalArrangement = Arrangement.Center,
@@ -681,20 +920,20 @@ fun PlaylistsScreen(
                             }
                         }
                     } else {
-                        items(spotifyPlaylists, key = { "sppl_${it.id}" }) { playlist ->
+                        items(spotifyPlaylists, key = { "sppl_${it.id}" }, contentType = { "spotify_playlist" }) { playlist ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 12.dp)
                                     .clickable {
-                                        val uri = android.net.Uri.parse("spotify:playlist:${playlist.id}")
+                                        val uri = "spotify:playlist:${playlist.id}".toUri()
                                         try {
                                             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
                                         } catch (e: Exception) {
                                             context.startActivity(
                                                 android.content.Intent(
                                                     android.content.Intent.ACTION_VIEW,
-                                                    android.net.Uri.parse("https://open.spotify.com/playlist/${playlist.id}")
+                                                    "https://open.spotify.com/playlist/${playlist.id}".toUri()
                                                 )
                                             )
                                         }
@@ -719,7 +958,7 @@ fun PlaylistsScreen(
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(playlist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("Spotify · ${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = Color(0xFF1DB954))
+                                    Text("Spotify · ${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = Color(0xFF1DB954), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -727,10 +966,10 @@ fun PlaylistsScreen(
                 }
                 
                 if (isTidalConnected) {
-                    item {
+                    item(key = "tidal_mix", contentType = "tidal_playlist") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("tidal://"))
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, "tidal://".toUri())
                                 try {
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
@@ -744,7 +983,7 @@ fun PlaylistsScreen(
                             }
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("My Mix", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text("My Mix", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("Tidal", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(0.7f))
                             }
                         }
@@ -752,10 +991,10 @@ fun PlaylistsScreen(
                 }
 
                 if (isDeezerConnected) {
-                    item {
+                    item(key = "deezer_flow", contentType = "deezer_playlist") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).clickable {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("deezer://"))
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, "deezer://".toUri())
                                 try {
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
@@ -769,17 +1008,17 @@ fun PlaylistsScreen(
                             }
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text("Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("Deezer", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFEAA2D).copy(0.7f))
                             }
                         }
                     }
                 }
 
-                items(playlists, key = { it.id }) { playlist ->
+                items(playlists, key = { it.id }, contentType = { "local_playlist" }) { playlist ->
                     Row(
                         modifier = Modifier
-                            .animateItemPlacement()
+                            .animateItem()
                             .fillMaxWidth()
                             .clickable { selectedPlaylist = playlist }
                             .padding(vertical = 12.dp),
@@ -834,7 +1073,13 @@ fun PlaylistDetailScreen(
     val context = LocalContext.current
     val tracksFlow = remember(playlist.id) { libraryViewModel.getTracksForPlaylist(playlist.id) }
     val tracks by tracksFlow.collectAsState(initial = emptyList())
-    
+
+    val playlistBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = playlistBackState,
+        onBackCompleted = onBack
+    )
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp),
@@ -866,10 +1111,10 @@ fun PlaylistDetailScreen(
         } else {
             Button(
                 onClick = {
-                    val uris = tracks.map { Uri.parse(it.trackUri) }
+                    val uris = tracks.map { it.trackUri.toUri() }
                     LocalMediaController.playUris(context, uris)
                 },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 8.dp)
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
@@ -877,14 +1122,14 @@ fun PlaylistDetailScreen(
             }
             
             LazyColumn(contentPadding = PaddingValues(bottom = 80.dp, top = 8.dp)) {
-                items(tracks, key = { it.id }) { track ->
+                items(tracks, key = { it.id }, contentType = { "playlist_track" }) { track ->
                     Row(
                         modifier = Modifier
-                            .animateItemPlacement()
+                            .animateItem()
                             .fillMaxWidth()
                             .clickable {
                                 val queue = tracks.dropWhile { it.id != track.id }
-                                LocalMediaController.playUris(context, queue.map { Uri.parse(it.trackUri) })
+                                LocalMediaController.playUris(context, queue.map { it.trackUri.toUri() })
                             }
                             .padding(horizontal = 24.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -920,9 +1165,13 @@ fun AlbumDetailScreen(
     onTrackAddClick: (LibraryTrack) -> Unit
 ) {
     val context = LocalContext.current
-    val albumTracks = remember(album.id) { allTracks.filter { it.albumId == album.id } }
+    val albumTracks = remember(album.id, allTracks) { allTracks.filter { it.albumId == album.id } }
     
-    BackHandler(onBack = { onBack() })
+    val albumBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = albumBackState,
+        onBackCompleted = onBack
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Massive Apple Music Ambient Background Blur.
@@ -950,7 +1199,7 @@ fun AlbumDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 120.dp)
         ) {
-            item {
+            item(key = "album_header", contentType = "album_header") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(top = 80.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -986,43 +1235,43 @@ fun AlbumDetailScreen(
                     ) {
                         Button(
                             onClick = {
-                                val uris = albumTracks.map { Uri.parse(it.uri.toString()) }
+                                val uris = albumTracks.map { it.uri }
                                 LocalMediaController.playUris(context, uris)
                             },
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "Play")
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Play", fontWeight = FontWeight.Bold)
+                            Text("Play", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
-                                val uris = albumTracks.shuffled().map { Uri.parse(it.uri.toString()) }
+                                val uris = albumTracks.shuffled().map { it.uri }
                                 LocalMediaController.playUris(context, uris)
                             },
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                         ) {
                             Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle")
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Shuffle", fontWeight = FontWeight.Bold)
+                            Text("Shuffle", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(modifier = Modifier.height(24.dp))
                 }
             }
 
-            itemsIndexed(albumTracks, key = { _, track -> track.id }) { index, track ->
+            itemsIndexed(albumTracks, key = { _, track -> track.id }, contentType = { _, _ -> "album_track" }) { index, track ->
                 Row(
                     modifier = Modifier
-                        .animateItemPlacement()
+                        .animateItem()
                         .fillMaxWidth()
                         .clickable {
                             val queue = albumTracks.dropWhile { it.id != track.id }
-                            LocalMediaController.playUris(context, queue.map { Uri.parse(it.uri.toString()) })
+                            LocalMediaController.playUris(context, queue.map { it.uri })
                         }
                         .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1045,8 +1294,9 @@ fun AlbumDetailScreen(
                     }
                     val minutes = (track.durationMs / 1000) / 60
                     val seconds = (track.durationMs / 1000) % 60
+                    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales.get(0) ?: java.util.Locale.US
                     Text(
-                        text = String.format("%d:%02d", minutes, seconds),
+                        text = String.format(locale, "%d:%02d", minutes, seconds),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1070,12 +1320,16 @@ fun ArtistDetailScreen(
     onTrackAddClick: (LibraryTrack) -> Unit
 ) {
     val context = LocalContext.current
-    val artistTracks = remember(artist.id) { allTracks.filter { it.artist == artist.artist } }
-    val artistImageUri = remember(artist.id) {
+    val artistTracks = remember(artist.id, allTracks) { allTracks.filter { it.artist == artist.artist } }
+    val artistImageUri = remember(artist.id, allAlbums) {
         allAlbums.firstOrNull { it.artist == artist.artist }?.albumArtUri
     }
 
-    BackHandler(onBack = { onBack() })
+    val artistBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = artistBackState,
+        onBackCompleted = onBack
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Massive Apple Music Ambient Background Blur.
@@ -1110,7 +1364,7 @@ fun ArtistDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 120.dp)
         ) {
-            item {
+            item(key = "artist_header", contentType = "artist_header") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(top = 80.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1158,43 +1412,43 @@ fun ArtistDetailScreen(
                     ) {
                         Button(
                             onClick = {
-                                val uris = artistTracks.map { Uri.parse(it.uri.toString()) }
+                                val uris = artistTracks.map { it.uri }
                                 LocalMediaController.playUris(context, uris)
                             },
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "Play")
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Play", fontWeight = FontWeight.Bold)
+                            Text("Play", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
-                                val uris = artistTracks.shuffled().map { Uri.parse(it.uri.toString()) }
+                                val uris = artistTracks.shuffled().map { it.uri }
                                 LocalMediaController.playUris(context, uris)
                             },
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                         ) {
                             Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle")
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Shuffle", fontWeight = FontWeight.Bold)
+                            Text("Shuffle", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(modifier = Modifier.height(24.dp))
                 }
             }
 
-            itemsIndexed(artistTracks, key = { _, track -> track.id }) { index, track ->
+            itemsIndexed(artistTracks, key = { _, track -> track.id }, contentType = { _, _ -> "artist_track" }) { index, track ->
                 Row(
                     modifier = Modifier
-                        .animateItemPlacement()
+                        .animateItem()
                         .fillMaxWidth()
                         .clickable {
                             val queue = artistTracks.dropWhile { it.id != track.id }
-                            LocalMediaController.playUris(context, queue.map { Uri.parse(it.uri.toString()) })
+                            LocalMediaController.playUris(context, queue.map { it.uri })
                         }
                         .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1217,8 +1471,9 @@ fun ArtistDetailScreen(
                     }
                     val minutes = (track.durationMs / 1000) / 60
                     val seconds = (track.durationMs / 1000) % 60
+                    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales.get(0) ?: java.util.Locale.US
                     Text(
-                        text = String.format("%d:%02d", minutes, seconds),
+                        text = String.format(locale, "%d:%02d", minutes, seconds),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

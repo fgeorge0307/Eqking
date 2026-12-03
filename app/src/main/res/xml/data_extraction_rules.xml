@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!--
+        Allowlist ONLY non-sensitive EQ preferences and local Room database.
+        Excludes OAuth tokens, PKCE verifiers, and Keystore-encrypted TIDAL SDK prefs.
+    -->
     <cloud-backup>
-        <include domain="sharedpref" path="." />
+        <include domain="sharedpref" path="eqking_eq_prefs.xml" />
+        <include domain="sharedpref" path="eqking_prefs.xml" />
         <include domain="database" path="." />
-        <exclude domain="sharedpref" path="streaming_auth.xml" />
-        <exclude domain="sharedpref" path="spotify_pkce.xml" />
     </cloud-backup>
     <device-transfer>
-        <include domain="sharedpref" path="." />
+        <include domain="sharedpref" path="eqking_eq_prefs.xml" />
+        <include domain="sharedpref" path="eqking_prefs.xml" />
         <include domain="database" path="." />
-        <exclude domain="sharedpref" path="streaming_auth.xml" />
-        <exclude domain="sharedpref" path="spotify_pkce.xml" />
     </device-transfer>
 </data-extraction-rules>

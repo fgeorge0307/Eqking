@@ -3,6 +3,10 @@ package com.geofelixprimesolution.eqking.ui.onboarding
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import androidx.core.content.edit
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,17 +19,19 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,10 +48,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.geofelixprimesolution.eqking.ui.theme.dynamicSp
-import android.content.res.Configuration
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalConfiguration
 
 private const val PREFS_NAME = "eqking_prefs"
 private const val PREFS_KEY_ONBOARDING = "onboarding_complete"
@@ -56,10 +58,9 @@ fun isOnboardingComplete(context: Context): Boolean {
 }
 
 private fun markOnboardingComplete(context: Context) {
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean(PREFS_KEY_ONBOARDING, true)
-        .apply()
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+        putBoolean(PREFS_KEY_ONBOARDING, true)
+    }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -77,40 +78,44 @@ private data class OnboardingPage(
 fun OnboardingScreen(onComplete: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var currentPage by remember { mutableIntStateOf(0) }
+    var currentPage by rememberSaveable { mutableIntStateOf(0) }
     val scrollState = rememberScrollState()
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val pages = listOf(
-        OnboardingPage(
-            icon = Icons.Rounded.Equalizer,
-            accentColor = Color(0xFFFF5C00),
-            title = "Welcome to Eqking",
-            subtitle = "Master Your Sound",
-            body = "Shape every frequency. From deep sub-bass to crisp highs — \n" +
-                    "Eqking gives you audiophile-grade control over your speakers\nand Bluetooth headphones."
-        ),
-        OnboardingPage(
-            icon = Icons.Rounded.MusicNote,
-            accentColor = Color(0xFF8B5CF6),
-            title = "Now Playing",
-            subtitle = "Media Listener Permission",
-            body = "To show your album art, song title, and playback controls, \n" +
-                    "Eqking needs permission to read your active media notifications.\n\n" +
-                    "Your music data never leaves your device."
-        ),
-        OnboardingPage(
-            icon = Icons.Rounded.Bluetooth,
-            accentColor = Color(0xFF10B981),
-            title = "Smart Codec Detection",
-            subtitle = "Bluetooth & Notification Access",
-            body = "Eqking detects your headphone's audio codec (LDAC, aptX HD, AAC)\n" +
-                    "in real-time so you always know your audio quality.\n\n" +
-                    "It also needs notification access to keep the EQ engine running\nin the background."
-        )
+    val onboardingBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = onboardingBackState,
+        isBackEnabled = currentPage > 0,
+        onBackCompleted = { currentPage-- }
     )
 
-    Box(
+    val pages = remember {
+        listOf(
+            OnboardingPage(
+                icon = Icons.Rounded.Equalizer,
+                accentColor = Color(0xFFFF0033),
+                title = "Welcome to Eqking",
+                subtitle = "Master Your Sound",
+                body = "Shape every frequency from deep sub-bass to crisp highs. Eqking gives you studio-grade control over your speakers and Bluetooth headphones."
+            ),
+            OnboardingPage(
+                icon = Icons.Rounded.MusicNote,
+                accentColor = Color(0xFFFF4D6D),
+                title = "Now Playing",
+                subtitle = "Media Listener Permission",
+                body = "To show your album art, song title, and playback controls, Eqking needs permission to read active media notifications.\n\nYour music data never leaves your device."
+            ),
+            OnboardingPage(
+                icon = Icons.Rounded.Bluetooth,
+                accentColor = Color(0xFF10B981),
+                title = "Smart Codec Detection",
+                subtitle = "Bluetooth & Notification Access",
+                body = "Eqking detects your headphone audio codec (LDAC, aptX HD, AAC) in real time so you always know your stream quality.\n\nNotification access keeps the EQ engine running smoothly in the background."
+            )
+        )
+    }
+
+    @Suppress("UnusedBoxWithConstraintsScope")
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -120,9 +125,10 @@ fun OnboardingScreen(onComplete: () -> Unit) {
                     1f to Color(0xFF09090B)
                 )
             )
-            .systemBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
     ) {
+        val isCompactHeight = maxHeight < 540.dp
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -131,119 +137,136 @@ fun OnboardingScreen(onComplete: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.height(if (isLandscape) 16.dp else 48.dp))
-
-            // ── Animated page content ──
-            AnimatedContent(
-                targetState = currentPage,
-                transitionSpec = {
-                    (slideInHorizontally(tween(380)) { it / 3 } + fadeIn(tween(380)))
-                        .togetherWith(slideOutHorizontally(tween(280)) { -it / 3 } + fadeOut(tween(200)))
-                },
-                label = "page"
-            ) { pageIndex ->
-                val page = pages[pageIndex]
-                PageContent(page = page, compact = isLandscape)
-            }
-
-            // ── Dot indicators ──
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(vertical = if (isLandscape) 16.dp else 32.dp)
-            ) {
-                pages.indices.forEach { i ->
-                    val width by animateFloatAsState(
-                        targetValue = if (i == currentPage) 28f else 8f,
-                        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-                        label = "dot"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .height(8.dp)
-                            .width(width.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (i == currentPage) pages[i].accentColor else Color.White.copy(alpha = 0.25f)
-                            )
-                    )
-                }
-            }
-
-            // ── Action buttons ──
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(bottom = if (isLandscape) 16.dp else 40.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (currentPage == 1) {
-                    // Notification Listener permission requires a Settings deep-link
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        },
-                        shape = RoundedCornerShape(100.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF8B5CF6)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.NotificationsActive,
-                            contentDescription = null,
-                            tint = Color(0xFF8B5CF6),
-                            modifier = Modifier.size(20.dp)
+                Spacer(modifier = Modifier.height(if (isCompactHeight) 16.dp else 40.dp))
+
+                // ── Animated page content ──
+                AnimatedContent(
+                    targetState = currentPage,
+                    transitionSpec = {
+                        (slideInHorizontally(tween(380)) { it / 3 } + fadeIn(tween(380)))
+                            .togetherWith(slideOutHorizontally(tween(280)) { -it / 3 } + fadeOut(tween(200)))
+                    },
+                    label = "page"
+                ) { pageIndex ->
+                    val page = pages[pageIndex]
+                    PageContent(page = page, compact = isCompactHeight)
+                }
+
+                // ── Dot indicators ──
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(vertical = if (isCompactHeight) 16.dp else 32.dp)
+                ) {
+                    pages.indices.forEach { i ->
+                        val width by animateFloatAsState(
+                            targetValue = if (i == currentPage) 28f else 8f,
+                            animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+                            label = "dot"
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Enable Media Listener",
-                            color = Color(0xFF8B5CF6),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                        Box(
+                            modifier = Modifier
+                                .height(8.dp)
+                                .width(width.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (i == currentPage) pages[i].accentColor else Color.White.copy(alpha = 0.25f)
+                                )
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
                 }
 
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (currentPage < pages.lastIndex) {
-                            currentPage++
-                        } else {
-                            markOnboardingComplete(context)
-                            onComplete()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .shadow(16.dp, RoundedCornerShape(100.dp), spotColor = pages[currentPage].accentColor.copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(100.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pages[currentPage].accentColor
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+                // ── Action buttons ──
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(bottom = if (isCompactHeight) 16.dp else 32.dp)
                 ) {
-                    Text(
-                        text = if (currentPage < pages.lastIndex) "Next" else "Let's Go 👑",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-
-                if (currentPage < pages.lastIndex) {
-                    TextButton(
-                        onClick = {
-                            markOnboardingComplete(context)
-                            onComplete()
+                    if (currentPage == 1) {
+                        // Notification Listener permission requires a Settings deep-link
+                        OutlinedButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            },
+                            shape = RoundedCornerShape(100.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF4D6D)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color(0xFFFF4D6D),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Enable Media Listener",
+                                color = Color(0xFFFF4D6D),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (currentPage < pages.lastIndex) {
+                                currentPage++
+                            } else {
+                                markOnboardingComplete(context)
+                                onComplete()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .shadow(12.dp, RoundedCornerShape(100.dp), spotColor = pages[currentPage].accentColor.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(100.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = pages[currentPage].accentColor
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
                     ) {
                         Text(
-                            "Skip for now",
-                            color = Color.White.copy(alpha = 0.35f),
-                            style = MaterialTheme.typography.bodyMedium
+                            text = if (currentPage < pages.lastIndex) "Next" else "Start Listening",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
+                        if (currentPage == pages.lastIndex) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (currentPage < pages.lastIndex) {
+                        TextButton(
+                            onClick = {
+                                markOnboardingComplete(context)
+                                onComplete()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                "Skip for now",
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                     }
                 }
             }
@@ -293,14 +316,16 @@ private fun PageContent(page: OnboardingPage, compact: Boolean = false) {
         Surface(
             shape = RoundedCornerShape(100.dp),
             color = page.accentColor.copy(alpha = 0.15f),
-            modifier = Modifier.alpha(0.9f)
+            modifier = Modifier.alpha(0.95f)
         ) {
             Text(
-                text = page.subtitle,
+                text = page.subtitle.uppercase(),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    letterSpacing = 0.8.sp
+                ),
                 color = page.accentColor,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Bold
             )
         }
 
@@ -321,7 +346,7 @@ private fun PageContent(page: OnboardingPage, compact: Boolean = false) {
         Text(
             text = page.body,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.6f),
+            color = Color.White.copy(alpha = 0.76f),
             textAlign = TextAlign.Center,
             lineHeight = 22.dynamicSp()
         )

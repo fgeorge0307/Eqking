@@ -4,15 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.scale
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import com.geofelixprimesolution.eqking.network.RadioRepository
 import com.geofelixprimesolution.eqking.network.RadioStation
 import com.google.common.util.concurrent.ListenableFuture
@@ -30,13 +32,14 @@ import java.net.URL
 object LocalMediaController {
 
     private const val TAG = "Eqking:LocalMedia"
-    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val controllerScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
-    private var exoPlayer: ExoPlayer? = null
+    private var exoPlayer: Player? = null
     private var applicationContext: Context? = null
     private var mediaControllerFuture: ListenableFuture<androidx.media3.session.MediaController>? = null
     private var pendingAction: (() -> Unit)? = null
     private var cachedPlaylist: List<PlaylistItem> = emptyList()
+    private var lastForwardedSessionId: Int = -1
 
     // Track whether the current playback is a live stream vs local files
     private var isRadioStreamMode: Boolean = false
@@ -48,8 +51,10 @@ object LocalMediaController {
     private const val MAX_ARTWORK_DIM_PX = 512
 
     // Bounded 4 MB LruCache for downsampled station/stream artwork to prevent repeated network + heap allocations
-    private val artworkCache = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    private val artworkCache by lazy {
+        object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+        }
     }
 
     fun trimMemory(level: Int) {
@@ -75,10 +80,25 @@ object LocalMediaController {
     private val _streamError = MutableStateFlow<String?>(null)
     val streamError: StateFlow<String?> = _streamError.asStateFlow()
 
+    private val _isCasting = MutableStateFlow(false)
+    val isCasting: StateFlow<Boolean> = _isCasting.asStateFlow()
+
+    private val _deviceInfo = MutableStateFlow<DeviceInfo?>(null)
+    val deviceInfo: StateFlow<DeviceInfo?> = _deviceInfo.asStateFlow()
+
     fun bindContext(context: Context) {
         if (applicationContext == null) {
             applicationContext = context.applicationContext
         }
+    }
+
+    fun onServiceDestroyed() {
+        exoPlayer = null
+        _isPlayingLocal.value = false
+        _isBuffering.value = false
+        _isCasting.value = false
+        _deviceInfo.value = null
+        onAudioSessionIdChanged(-1)
     }
 
     fun clearStreamError() {
@@ -91,11 +111,18 @@ object LocalMediaController {
         }
     }
 
-    fun initialize(context: Context, player: ExoPlayer) {
+    fun initialize(context: Context, player: Player) {
         applicationContext = context.applicationContext
         exoPlayer = player
+        _deviceInfo.value = player.deviceInfo
+        _isCasting.value = player.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
 
         player.addListener(object : Player.Listener {
+            override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) {
+                _deviceInfo.value = deviceInfo
+                _isCasting.value = deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+                updateState()
+            }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 updateState()
             }
@@ -477,7 +504,7 @@ object LocalMediaController {
                 val scale = MAX_ARTWORK_DIM_PX.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
                 val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                val scaled = decoded.scale(targetW, targetH)
                 if (scaled !== decoded) decoded.recycle()
                 scaled
             } else {
@@ -506,6 +533,16 @@ object LocalMediaController {
             it.clearMediaItems()
         }
         MediaPlaybackState.clearRadioState()
+    }
+
+    fun pauseIfPlaying() {
+        isPreparingStream = false
+        _isBuffering.value = false
+        val player = exoPlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+        }
+        _isPlayingLocal.value = false
     }
 
     fun togglePlayPause() {
@@ -607,7 +644,7 @@ object LocalMediaController {
                 albumArtBitmap = currentRadioArt,
                 isBuffering = buffering,
                 isLiveStream = true,
-                sourceApp = "Live Stream"
+                sourceApp = if (_isCasting.value) "Cast · Live Stream" else "Live Stream"
             )
             return
         }
@@ -647,20 +684,40 @@ object LocalMediaController {
             currentPlaylistIndex = currentIndex,
             isBuffering = buffering,
             isLiveStream = false,
-            sourceApp = "Local Files"
+            sourceApp = if (_isCasting.value) "Google Cast" else "Local Files"
         )
     }
 
     fun onAudioSessionIdChanged(sessionId: Int) {
         val context = applicationContext ?: return
-        val intent = Intent(context, EqService::class.java).apply {
-            putExtra("ACTION", "android.media.action.OPEN_AUDIO_EFFECT_CONTROL")
-            putExtra("SESSION_ID", sessionId)
+        val previous = lastForwardedSessionId
+
+        if (previous > 0 && previous != sessionId) {
+            val closeIntent = Intent(context, EqService::class.java).apply {
+                putExtra(AudioSessionReceiver.EXTRA_ACTION, AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
+                putExtra(AudioSessionReceiver.EXTRA_SESSION_ID, previous)
+                putExtra(AudioSessionReceiver.EXTRA_PACKAGE_NAME, context.packageName)
+            }
+            try {
+                ContextCompat.startForegroundService(context, closeIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to notify EqService of closed audio session $previous", e)
+            }
         }
-        try {
-            ContextCompat.startForegroundService(context, intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to notify EqService of audio session $sessionId", e)
+
+        lastForwardedSessionId = if (sessionId > 0) sessionId else -1
+
+        if (sessionId > 0) {
+            val openIntent = Intent(context, EqService::class.java).apply {
+                putExtra(AudioSessionReceiver.EXTRA_ACTION, AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
+                putExtra(AudioSessionReceiver.EXTRA_SESSION_ID, sessionId)
+                putExtra(AudioSessionReceiver.EXTRA_PACKAGE_NAME, context.packageName)
+            }
+            try {
+                ContextCompat.startForegroundService(context, openIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to notify EqService of audio session $sessionId", e)
+            }
         }
     }
 }

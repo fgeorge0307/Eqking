@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="Eqking manages Android system-wide audio equalization, DSP audio effects, and media playback controls: listing and applying EQ presets, toggling the global equalizer, configuring bass boost and spatial audio, checking active audio status, and toggling playback.
+
+Operational Patterns:
+- Call 'listEqPresets' before 'applyEqPreset' when the exact preset name is uncertain or to discover saved custom presets.
+- Call 'getAudioStatus' to inspect the current preset, master EQ power state, bass boost, spatial audio, and active track before making adjustments.
+
+Constraints:
+- Bass boost strength is clamped to 0 through 100 percent.
+- Applying an EQ preset or toggling DSP settings modifies live audio output immediately without opening the app UI."
+    appfn:displayDescription="@string/appfunctions_display_description" />

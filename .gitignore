@@ -18,3 +18,11 @@ local.properties
 keystore.properties
 *.jks
 *.keystore
+
+# Local analysis / scratch / AI tooling output
+/tmp/
+/.scratch/
+/.gemini/
+/.impeccable/
+/.idea/planningMode.xml
+

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Third-party Icecast/Shoutcast internet radio streams frequently use arbitrary
+        HTTP URLs. Base cleartext is permitted solely for media stream playback, while
+        all authentication, streaming API, and radio directory domains strictly enforce HTTPS.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">spotify.com</domain>
+        <domain includeSubdomains="true">tidal.com</domain>
+        <domain includeSubdomains="true">radio-browser.info</domain>
+        <domain includeSubdomains="true">deezer.com</domain>
+    </domain-config>
+</network-security-config>

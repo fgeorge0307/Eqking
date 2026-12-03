@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.core.net.toUri
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -16,6 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -29,10 +33,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -57,11 +63,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -69,7 +79,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.geofelixprimesolution.eqking.ui.theme.EqMotion
 import com.geofelixprimesolution.eqking.ui.theme.dynamicSp
+import com.geofelixprimesolution.eqking.ui.theme.ensureReadableAccent
+import com.geofelixprimesolution.eqking.ui.theme.pressScale
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -89,6 +102,8 @@ import com.geofelixprimesolution.eqking.network.RadioStation
 import com.geofelixprimesolution.eqking.streaming.SpotifyManager
 import com.geofelixprimesolution.eqking.streaming.SpotifyRepository
 import com.geofelixprimesolution.eqking.streaming.StreamingAuthState
+import androidx.media3.cast.MediaRouteButton
+import androidx.media3.common.util.UnstableApi
 import com.geofelixprimesolution.eqking.ui.library.LibraryViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -117,7 +132,6 @@ fun HomePlayerScreen(
     val palette = rememberArtPalette(nowPlaying.albumArt)
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     // Bind application context immediately so Play/Next/Previous work from cold start
     LaunchedEffect(Unit) {
@@ -139,9 +153,9 @@ fun HomePlayerScreen(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val hasArt = nowPlaying.albumArt != null
     val baseBg = if (isDark) YtmDarkCanvas else MaterialTheme.colorScheme.background
-    val sheetBg = if (isDark) YtmDarkSheet else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    val sheetBg = if (isDark) YtmDarkSheet else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
     val onBase = MaterialTheme.colorScheme.onBackground
-    val pillBg = onBase.copy(alpha = if (isDark) 0.10f else 0.08f)
+    val pillBg = if (isDark) Color(0xFF272727).copy(alpha = 0.90f) else onBase.copy(alpha = 0.10f)
 
     val dominantAnim by animateColorAsState(
         targetValue = if (hasArt) palette.dominant else YtmRed.copy(alpha = 0.65f),
@@ -149,7 +163,7 @@ fun HomePlayerScreen(
         label = "ytmDom"
     )
     val vibrantAnim by animateColorAsState(
-        targetValue = if (hasArt) palette.vibrant else YtmRed,
+        targetValue = (if (hasArt) palette.vibrant else YtmRed).ensureReadableAccent(isDarkBackground = isDark),
         animationSpec = tween(700),
         label = "ytmVib"
     )
@@ -171,6 +185,7 @@ fun HomePlayerScreen(
     // Whether the bottom drawer is expanded to full-screen browsing (with Mini-Player)
     var isDrawerExpanded by remember { mutableStateOf(false) }
     var isLiked by remember(nowPlaying.title) { mutableStateOf(false) }
+    var isDisliked by remember(nowPlaying.title) { mutableStateOf(false) }
 
     var showExpandedSheet by remember { mutableStateOf(false) }
     LaunchedEffect(showExpandedSheet) {
@@ -180,6 +195,24 @@ fun HomePlayerScreen(
         onDispose { onFullScreenVisibilityChanged(false) }
     }
     var fullScreenSwipeProgress by remember { mutableFloatStateOf(0f) }
+
+    // Intercept system / predictive back gesture so overlays & expanded queue collapse naturally
+    val homeBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = homeBackState,
+        isBackEnabled = showExpandedSheet || isDrawerExpanded,
+        onBackCompleted = {
+            when {
+                showExpandedSheet -> {
+                    showExpandedSheet = false
+                    fullScreenSwipeProgress = 0f
+                }
+                isDrawerExpanded -> {
+                    isDrawerExpanded = false
+                }
+            }
+        }
+    )
     val animFullScreenFadeState = animateFloatAsState(
         targetValue = if (showExpandedSheet) 0f else (1f - fullScreenSwipeProgress * 0.65f).coerceIn(0.25f, 1f),
         animationSpec = if (fullScreenSwipeProgress > 0f && !showExpandedSheet) snap() else tween(durationMillis = 200, easing = FastOutSlowInEasing),
@@ -306,24 +339,370 @@ fun HomePlayerScreen(
                 )
         )
 
-        if (isLandscape) {
-            // ── Landscape: YouTube Music Two-Pane (Left: Artwork + Controls, Right: Tabs) ──
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left Pane: Now Playing
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Window Size Class branching:
+            // - Two-pane for Medium/Expanded widths (>= 600dp, including portrait/landscape tablets & unfolded foldables)
+            //   or wide landscape phones (width >= 520dp && height < 480dp).
+            // - Compact single-pane for phones & narrow split-screen windows.
+            val isTwoPane = maxWidth >= 600.dp || (maxWidth >= 520.dp && maxHeight < 480.dp)
+            val isCompactTwoPaneHeight = maxHeight < 540.dp
+            val isExpandedWidth = maxWidth >= 840.dp
+
+            if (isTwoPane) {
+                // ── Two-Pane Adaptive Layout (Tablets, Foldables, Landscape Phones) ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(paddingValues)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                        .padding(
+                            horizontal = if (isExpandedWidth) 28.dp else 16.dp,
+                            vertical = if (isCompactTwoPaneHeight) 6.dp else 14.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(if (isExpandedWidth) 28.dp else 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left Pane: Now Playing Stage & Full Controls (never hides action pills or status banners)
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(if (isExpandedWidth) 0.92f else 0.96f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val paneWidth = maxWidth
+                        val paneHeight = maxHeight
+                        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+
+                        if (isCompactTwoPaneHeight) {
+                            // Short landscape phone height: horizontal header + scrollable controls so 1.3x font never clips
+                            val compactArtSize = (paneHeight * 0.28f).coerceIn(84.dp, 116.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                YtmTopBar(
+                                    stageMode = stageMode,
+                                    onStageModeChange = { stageMode = it },
+                                    sourceApp = nowPlaying.sourceApp,
+                                    accentColor = vibrantAnim,
+                                    onBase = onBase,
+                                    pillBg = pillBg,
+                                    onOpenStreamUrl = { showCustomStreamDialog = true },
+                                    onOpenFullSheet = { showExpandedSheet = true }
+                                )
+
+                                YtmPlayerStatusBanners(
+                                    isListenerEnabled = isListenerEnabled,
+                                    streamError = streamError,
+                                    vibrantAnim = vibrantAnim,
+                                    onBase = onBase,
+                                    haptic = haptic,
+                                    context = context,
+                                    playerViewModel = playerViewModel,
+                                    horizontalPadding = 0.dp
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    YtmArtworkStage(
+                                        nowPlaying = nowPlaying,
+                                        stageMode = stageMode,
+                                        size = compactArtSize,
+                                        dominantColor = dominantAnim,
+                                        vibrantColor = vibrantAnim,
+                                        activeEqPreset = activeEqPreset,
+                                        onSwipeNext = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            playerViewModel.skipNext()
+                                        },
+                                        onSwipePrev = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            playerViewModel.skipPrevious()
+                                        },
+                                        onSwipeUp = { showExpandedSheet = true },
+                                        onSwipeDown = { showExpandedSheet = true },
+                                        onVerticalDragProgress = { fullScreenSwipeProgress = it },
+                                        onClick = { showExpandedSheet = true }
+                                    )
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        YtmTrackTitleRow(
+                                            nowPlaying = nowPlaying,
+                                            isLiked = isLiked,
+                                            onToggleLike = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                isLiked = !isLiked
+                                                if (isLiked) isDisliked = false
+                                            },
+                                            onSaveToPlaylist = { showSaveCurrentToPlaylist = true },
+                                            onSwipeNext = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                playerViewModel.skipNext()
+                                            },
+                                            onSwipePrev = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                playerViewModel.skipPrevious()
+                                            },
+                                            onBase = onBase,
+                                            accentColor = vibrantAnim
+                                        )
+                                    }
+                                }
+
+                                YtmActionPillsRow(
+                                    isLiked = isLiked,
+                                    isDisliked = isDisliked,
+                                    activeEqPreset = activeEqPreset,
+                                    isGlobalEqEnabled = isGlobalEqEnabled,
+                                    pillBg = pillBg,
+                                    onBase = onBase,
+                                    accentColor = vibrantAnim,
+                                    onLikeClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isLiked = !isLiked
+                                        if (isLiked) isDisliked = false
+                                    },
+                                    onDislikeClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isDisliked = !isDisliked
+                                        if (isDisliked) isLiked = false
+                                    },
+                                    onSaveClick = { showSaveCurrentToPlaylist = true },
+                                    onEqClick = { showEqQuickSheet = true },
+                                    onLiveStreamsClick = {
+                                        selectedBottomTab = 2
+                                        coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                    },
+                                    onStreamUrlClick = { showCustomStreamDialog = true },
+                                    onOpenFileClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }
+                                )
+
+                                YtmScrubberSection(
+                                    playerViewModel = playerViewModel,
+                                    nowPlaying = nowPlaying,
+                                    isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                    accentColor = vibrantAnim,
+                                    onBase = onBase
+                                )
+
+                                YtmTransportControls(
+                                    nowPlaying = nowPlaying,
+                                    isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                    accentColor = vibrantAnim,
+                                    onBase = onBase,
+                                    haptic = haptic,
+                                    playerViewModel = playerViewModel,
+                                    compact = true
+                                )
+                            }
+                        } else {
+                            // Tall Two-Pane (Tablets & Unfolded Foldables): full studio player column with capped line width
+                            val estimatedControlsHeight = 330.dp * fontScale.coerceAtMost(1.35f)
+                            val availableArtHeight = paneHeight - estimatedControlsHeight
+                            val tabletArtSize = minOf(availableArtHeight, paneWidth - 24.dp, 280.dp).coerceIn(140.dp, 280.dp)
+                            val needsScroll = availableArtHeight < 140.dp
+
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 440.dp)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                                    .then(if (needsScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = if (needsScroll) Arrangement.spacedBy(12.dp) else Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    YtmTopBar(
+                                        stageMode = stageMode,
+                                        onStageModeChange = { stageMode = it },
+                                        sourceApp = nowPlaying.sourceApp,
+                                        accentColor = vibrantAnim,
+                                        onBase = onBase,
+                                        pillBg = pillBg,
+                                        onOpenStreamUrl = { showCustomStreamDialog = true },
+                                        onOpenFullSheet = { showExpandedSheet = true }
+                                    )
+                                    YtmPlayerStatusBanners(
+                                        isListenerEnabled = isListenerEnabled,
+                                        streamError = streamError,
+                                        vibrantAnim = vibrantAnim,
+                                        onBase = onBase,
+                                        haptic = haptic,
+                                        context = context,
+                                        playerViewModel = playerViewModel,
+                                        horizontalPadding = 0.dp
+                                    )
+                                }
+
+                                YtmArtworkStage(
+                                    nowPlaying = nowPlaying,
+                                    stageMode = stageMode,
+                                    size = tabletArtSize,
+                                    dominantColor = dominantAnim,
+                                    vibrantColor = vibrantAnim,
+                                    activeEqPreset = activeEqPreset,
+                                    onSwipeNext = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        playerViewModel.skipNext()
+                                    },
+                                    onSwipePrev = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        playerViewModel.skipPrevious()
+                                    },
+                                    onSwipeUp = { showExpandedSheet = true },
+                                    onSwipeDown = { showExpandedSheet = true },
+                                    onVerticalDragProgress = { fullScreenSwipeProgress = it },
+                                    onClick = {
+                                        if (!nowPlaying.isPlaying && nowPlaying.title.isEmpty()) {
+                                            playerViewModel.togglePlayPause()
+                                        } else {
+                                            stageMode = if (stageMode == 0) 1 else 0
+                                        }
+                                    }
+                                )
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    YtmTrackTitleRow(
+                                        nowPlaying = nowPlaying,
+                                        isLiked = isLiked,
+                                        onToggleLike = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isLiked = !isLiked
+                                            if (isLiked) isDisliked = false
+                                        },
+                                        onSaveToPlaylist = { showSaveCurrentToPlaylist = true },
+                                        onSwipeNext = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            playerViewModel.skipNext()
+                                        },
+                                        onSwipePrev = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            playerViewModel.skipPrevious()
+                                        },
+                                        onBase = onBase,
+                                        accentColor = vibrantAnim
+                                    )
+
+                                    YtmActionPillsRow(
+                                        isLiked = isLiked,
+                                        isDisliked = isDisliked,
+                                        activeEqPreset = activeEqPreset,
+                                        isGlobalEqEnabled = isGlobalEqEnabled,
+                                        pillBg = pillBg,
+                                        onBase = onBase,
+                                        accentColor = vibrantAnim,
+                                        onLikeClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isLiked = !isLiked
+                                            if (isLiked) isDisliked = false
+                                        },
+                                        onDislikeClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isDisliked = !isDisliked
+                                            if (isDisliked) isLiked = false
+                                        },
+                                        onSaveClick = { showSaveCurrentToPlaylist = true },
+                                        onEqClick = { showEqQuickSheet = true },
+                                        onLiveStreamsClick = {
+                                            selectedBottomTab = 2
+                                            coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                        },
+                                        onStreamUrlClick = { showCustomStreamDialog = true },
+                                        onOpenFileClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }
+                                    )
+
+                                    YtmScrubberSection(
+                                        playerViewModel = playerViewModel,
+                                        nowPlaying = nowPlaying,
+                                        isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                        accentColor = vibrantAnim,
+                                        onBase = onBase
+                                    )
+
+                                    YtmTransportControls(
+                                        nowPlaying = nowPlaying,
+                                        isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                        accentColor = vibrantAnim,
+                                        onBase = onBase,
+                                        haptic = haptic,
+                                        playerViewModel = playerViewModel,
+                                        compact = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Pane: UP NEXT / LIBRARY / STREAMING
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = sheetBg,
+                        contentColor = onBase,
+                        modifier = Modifier
+                            .weight(if (isExpandedWidth) 1.08f else 1.04f)
+                            .fillMaxHeight()
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            YtmBottomTabsHeader(
+                                selectedTab = selectedBottomTab,
+                                onSelectTab = { tab ->
+                                    selectedBottomTab = tab
+                                    coroutineScope.launch { bottomPagerState.animateScrollToPage(tab) }
+                                },
+                                isExpanded = true,
+                                onToggleExpand = {},
+                                showExpandButton = false,
+                                accentColor = vibrantAnim,
+                                onBase = onBase
+                            )
+                            HorizontalPager(
+                                state = bottomPagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier.weight(1f)
+                            ) { page ->
+                                when (page) {
+                                    0 -> YtmUpNextTab(
+                                        nowPlaying = nowPlaying,
+                                        accentColor = vibrantAnim,
+                                        onBase = onBase,
+                                        onOpenStreams = {
+                                            selectedBottomTab = 2
+                                            coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                        }
+                                    )
+                                    1 -> EmbeddedLocalLibrary(accentColor = vibrantAnim)
+                                    2 -> EmbeddedStreamingLibrary(
+                                        nowPlaying = nowPlaying,
+                                        accentColor = vibrantAnim,
+                                        onOpenCustomUrl = { showCustomStreamDialog = true }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ── Compact Single-Pane: Authentic YouTube Music Watch Page + Expandable Bottom Sheet ──
                 Column(
                     modifier = Modifier
-                        .weight(0.95f)
-                        .fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .fillMaxSize()
+                        .padding(
+                            top = paddingValues.calculateTopPadding(),
+                            bottom = paddingValues.calculateBottomPadding()
+                        )
                 ) {
+                    // ── 1. YouTube Music Top Controls Row (Collapse Chevron | Song/Visualizer Pill | Cast & Full) ──
                     YtmTopBar(
                         stageMode = stageMode,
                         onStageModeChange = { stageMode = it },
@@ -331,410 +710,306 @@ fun HomePlayerScreen(
                         accentColor = vibrantAnim,
                         onBase = onBase,
                         pillBg = pillBg,
+                        isDrawerExpanded = isDrawerExpanded,
+                        onToggleDrawer = { isDrawerExpanded = !isDrawerExpanded },
                         onOpenStreamUrl = { showCustomStreamDialog = true },
-                        onOpenFullSheet = { showExpandedSheet = true }
+                        onOpenFullSheet = { showExpandedSheet = true },
+                        onVerticalDragProgress = { fullScreenSwipeProgress = it },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        YtmArtworkStage(
-                            nowPlaying = nowPlaying,
-                            stageMode = stageMode,
-                            size = 140.dp,
-                            dominantColor = dominantAnim,
-                            vibrantColor = vibrantAnim,
-                            activeEqPreset = activeEqPreset,
-                            onSwipeNext = { playerViewModel.skipNext() },
-                            onSwipePrev = { playerViewModel.skipPrevious() },
-                            onSwipeUp = { showExpandedSheet = true },
-                            onSwipeDown = { showExpandedSheet = true },
-                            onVerticalDragProgress = { fullScreenSwipeProgress = it },
-                            onClick = { showExpandedSheet = true }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            YtmTrackTitleRow(
-                                nowPlaying = nowPlaying,
-                                isLiked = isLiked,
-                                onToggleLike = { isLiked = !isLiked },
-                                onSaveToPlaylist = { showSaveCurrentToPlaylist = true },
-                                onBase = onBase,
-                                accentColor = vibrantAnim
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            YtmScrubberSection(
-                                playerViewModel = playerViewModel,
-                                nowPlaying = nowPlaying,
-                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
-                                accentColor = vibrantAnim,
-                                onBase = onBase
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            YtmTransportControls(
-                                nowPlaying = nowPlaying,
-                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
-                                accentColor = vibrantAnim,
-                                onBase = onBase,
-                                haptic = haptic,
-                                playerViewModel = playerViewModel,
-                                compact = true
-                            )
-                        }
-                    }
-                }
+                    YtmPlayerStatusBanners(
+                        isListenerEnabled = isListenerEnabled,
+                        streamError = streamError,
+                        vibrantAnim = vibrantAnim,
+                        onBase = onBase,
+                        haptic = haptic,
+                        context = context,
+                        playerViewModel = playerViewModel,
+                        horizontalPadding = 20.dp
+                    )
 
-                // Right Pane: UP NEXT / LIBRARY / STREAMING
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = sheetBg,
-                    modifier = Modifier
-                        .weight(1.05f)
-                        .fillMaxHeight()
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        YtmBottomTabsHeader(
-                            selectedTab = selectedBottomTab,
-                            onSelectTab = { tab ->
-                                selectedBottomTab = tab
-                                coroutineScope.launch { bottomPagerState.animateScrollToPage(tab) }
-                            },
-                            isExpanded = true,
-                            onToggleExpand = {},
-                            showExpandButton = false,
-                            accentColor = vibrantAnim,
-                            onBase = onBase
-                        )
-                        HorizontalPager(
-                            state = bottomPagerState,
-                            beyondBoundsPageCount = 1,
-                            modifier = Modifier.weight(1f)
-                        ) { page ->
-                            when (page) {
-                                0 -> YtmUpNextTab(
-                                    nowPlaying = nowPlaying,
-                                    accentColor = vibrantAnim,
-                                    onBase = onBase,
-                                    onOpenStreams = {
-                                        selectedBottomTab = 2
-                                        coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
-                                    }
+                    // ── 2. Authentic YouTube Music Watch-While Layout (Watch Stage ↔ Top Mini-Player + Queue Sheet) ──
+                    AnimatedContent(
+                        targetState = isDrawerExpanded,
+                        transitionSpec = {
+                            if (targetState) {
+                                (fadeIn(tween(220, easing = EqMotion.YtmDecelerateEasing)) +
+                                    slideInVertically(
+                                        animationSpec = tween(260, easing = EqMotion.YtmEmphasizedEasing),
+                                        initialOffsetY = { fullHeight -> fullHeight / 7 }
+                                    )).togetherWith(
+                                    fadeOut(tween(150, easing = FastOutLinearInEasing)) +
+                                        slideOutVertically(
+                                            animationSpec = tween(220, easing = EqMotion.YtmEmphasizedEasing),
+                                            targetOffsetY = { fullHeight -> -fullHeight / 10 }
+                                        )
                                 )
-                                1 -> EmbeddedLocalLibrary(accentColor = vibrantAnim)
-                                2 -> EmbeddedStreamingLibrary(
-                                    nowPlaying = nowPlaying,
-                                    accentColor = vibrantAnim,
-                                    onOpenCustomUrl = { showCustomStreamDialog = true }
+                            } else {
+                                (fadeIn(tween(220, easing = EqMotion.YtmDecelerateEasing)) +
+                                    slideInVertically(
+                                        animationSpec = tween(260, easing = EqMotion.YtmEmphasizedEasing),
+                                        initialOffsetY = { fullHeight -> -fullHeight / 10 }
+                                    )).togetherWith(
+                                    fadeOut(tween(150, easing = FastOutLinearInEasing)) +
+                                        slideOutVertically(
+                                            animationSpec = tween(220, easing = EqMotion.YtmEmphasizedEasing),
+                                            targetOffsetY = { fullHeight -> fullHeight / 7 }
+                                        )
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // ── Portrait: Authentic YouTube Music Mobile Layout ──────────────
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = paddingValues.calculateTopPadding())
-            ) {
-                // ── 1. YouTube Music Top Header with Song | Visualizer Pill ──
-                YtmTopBar(
-                    stageMode = stageMode,
-                    onStageModeChange = { stageMode = it },
-                    sourceApp = nowPlaying.sourceApp,
-                    accentColor = vibrantAnim,
-                    onBase = onBase,
-                    pillBg = pillBg,
-                    onOpenStreamUrl = { showCustomStreamDialog = true },
-                    onOpenFullSheet = { showExpandedSheet = true },
-                    onVerticalDragProgress = { fullScreenSwipeProgress = it },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-
-                // Notification Listener Banner when missing (compact YT Music bar)
-                AnimatedVisibility(visible = !isListenerEnabled) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = onBase.copy(alpha = 0.08f),
+                            }.using(SizeTransform(clip = false))
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 2.dp)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                context.startActivity(playerViewModel.getListenerSettingsIntent())
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = vibrantAnim,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Grant Notification Access to sync external apps",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = onBase.copy(alpha = 0.85f),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                "ENABLE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = vibrantAnim
-                            )
-                        }
-                    }
-                }
-
-                // Stream error banner if any stream failed
-                AnimatedVisibility(visible = streamError != null) {
-                    streamError?.let { err ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp)
-                                .clickable { LocalMediaController.clearStreamError() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    err,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // ── 2. Collapsible Hero Player Stage vs Mini-Player Bar ─────
-                Crossfade(
-                    targetState = isDrawerExpanded,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                    label = "ytmPlayerCollapse"
-                ) { expanded ->
-                    if (expanded) {
-                        // YouTube Music Mini-Player docked at top when browsing full lists
-                        YtmMiniPlayerBar(
-                            nowPlaying = nowPlaying,
-                            isBuffering = nowPlaying.isBuffering || isLocalBuffering,
-                            playerViewModel = playerViewModel,
-                            accentColor = vibrantAnim,
-                            onBase = onBase,
-                            sheetBg = sheetBg,
-                            onClick = { isDrawerExpanded = false },
-                            onSwipeDown = { isDrawerExpanded = false },
-                            onSwipeNext = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                playerViewModel.skipNext()
-                            },
-                            onSwipePrev = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                playerViewModel.skipPrevious()
-                            }
-                        )
-                    } else {
-                        // Full YouTube Music Now Playing Stage (Swipeable to Full Screen Player with Faded Transition)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp)
-                                .graphicsLayer {
-                                    alpha = animFullScreenFadeState.value
-                                    val sc = animFullScreenScaleState.value
-                                    scaleX = sc
-                                    scaleY = sc
-                                },
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Spacer(Modifier.height(2.dp))
-
-                            // Square Rounded Artwork or Visualizer Stage
-                            YtmArtworkStage(
-                                nowPlaying = nowPlaying,
-                                stageMode = stageMode,
-                                size = 166.dp,
-                                dominantColor = dominantAnim,
-                                vibrantColor = vibrantAnim,
-                                activeEqPreset = activeEqPreset,
-                                onSwipeNext = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    playerViewModel.skipNext()
-                                },
-                                onSwipePrev = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    playerViewModel.skipPrevious()
-                                },
-                                onSwipeUp = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showExpandedSheet = true
-                                },
-                                onSwipeDown = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showExpandedSheet = true
-                                },
-                                onVerticalDragProgress = { fullScreenSwipeProgress = it },
-                                onClick = {
-                                    if (!nowPlaying.isPlaying && nowPlaying.title.isEmpty()) {
-                                        playerViewModel.togglePlayPause()
-                                    } else {
-                                        stageMode = if (stageMode == 0) 1 else 0
-                                    }
-                                }
-                            )
-
-                            Spacer(Modifier.height(8.dp))
-
-                            // Left-Aligned Track Title + Subtitle + Like & Save Buttons (Swipeable for Next/Prev)
-                            YtmTrackTitleRow(
-                                nowPlaying = nowPlaying,
-                                isLiked = isLiked,
-                                onToggleLike = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    isLiked = !isLiked
-                                },
-                                onSaveToPlaylist = { showSaveCurrentToPlaylist = true },
-                                onSwipeNext = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    playerViewModel.skipNext()
-                                },
-                                onSwipePrev = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    playerViewModel.skipPrevious()
-                                },
-                                onBase = onBase,
-                                accentColor = vibrantAnim
-                            )
-
-                            Spacer(Modifier.height(6.dp))
-
-                            // YouTube Music Frosted Action Pills Row
-                            YtmActionPillsRow(
-                                isLiked = isLiked,
-                                activeEqPreset = activeEqPreset,
-                                isGlobalEqEnabled = isGlobalEqEnabled,
-                                pillBg = pillBg,
-                                onBase = onBase,
-                                accentColor = vibrantAnim,
-                                onLikeClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    isLiked = !isLiked
-                                },
-                                onSaveClick = { showSaveCurrentToPlaylist = true },
-                                onEqClick = { showEqQuickSheet = true },
-                                onLiveStreamsClick = {
-                                    selectedBottomTab = 2
-                                    coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
-                                    isDrawerExpanded = true
-                                },
-                                onStreamUrlClick = { showCustomStreamDialog = true },
-                                onOpenFileClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }
-                            )
-
-                            Spacer(Modifier.height(6.dp))
-
-                            // YouTube Music Scrubber Bar
-                            YtmScrubberSection(
-                                playerViewModel = playerViewModel,
-                                nowPlaying = nowPlaying,
-                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
-                                accentColor = vibrantAnim,
-                                onBase = onBase
-                            )
-
-                            Spacer(Modifier.height(4.dp))
-
-                            // YouTube Music 5-Button Transport Controls
-                            YtmTransportControls(
-                                nowPlaying = nowPlaying,
-                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
-                                accentColor = vibrantAnim,
-                                onBase = onBase,
-                                haptic = haptic,
-                                playerViewModel = playerViewModel,
-                                compact = false
-                            )
-
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
-                }
-
-                // ── 3. YouTube Music Bottom Sheet Drawer (UP NEXT | LIBRARY | STREAMING) ──
-                Surface(
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    color = sheetBg,
-                    tonalElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        YtmBottomTabsHeader(
-                            selectedTab = selectedBottomTab,
-                            onSelectTab = { tab ->
-                                if (selectedBottomTab == tab) {
-                                    isDrawerExpanded = !isDrawerExpanded
-                                } else {
-                                    selectedBottomTab = tab
-                                    coroutineScope.launch { bottomPagerState.animateScrollToPage(tab) }
-                                }
-                            },
-                            isExpanded = isDrawerExpanded,
-                            onToggleExpand = { isDrawerExpanded = !isDrawerExpanded },
-                            onSwipeUp = { isDrawerExpanded = true },
-                            onSwipeDown = { isDrawerExpanded = false },
-                            showExpandButton = true,
-                            accentColor = vibrantAnim,
-                            onBase = onBase
-                        )
-
-                        HorizontalPager(
-                            state = bottomPagerState,
-                            beyondBoundsPageCount = 1,
-                            modifier = Modifier.weight(1f)
-                        ) { page ->
-                            when (page) {
-                                0 -> YtmUpNextTab(
+                            .weight(1f),
+                        label = "ytmWatchWhileLayoutTransition"
+                    ) { expanded ->
+                        if (expanded) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                YtmMiniPlayerBar(
                                     nowPlaying = nowPlaying,
+                                    isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                    playerViewModel = playerViewModel,
                                     accentColor = vibrantAnim,
                                     onBase = onBase,
-                                    onOpenStreams = {
-                                        selectedBottomTab = 2
-                                        coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                    sheetBg = sheetBg,
+                                    onClick = { isDrawerExpanded = false },
+                                    onSwipeDown = { isDrawerExpanded = false },
+                                    onSwipeNext = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        playerViewModel.skipNext()
+                                    },
+                                    onSwipePrev = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        playerViewModel.skipPrevious()
                                     }
                                 )
-                                1 -> EmbeddedLocalLibrary(accentColor = vibrantAnim)
-                                2 -> EmbeddedStreamingLibrary(
-                                    nowPlaying = nowPlaying,
-                                    accentColor = vibrantAnim,
-                                    onOpenCustomUrl = { showCustomStreamDialog = true }
-                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                                    color = if (isDark) Color(0xFF1A1A1A) else sheetBg,
+                                    contentColor = onBase,
+                                    tonalElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        YtmBottomTabsHeader(
+                                            selectedTab = selectedBottomTab,
+                                            onSelectTab = { tab ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (selectedBottomTab == tab) {
+                                                    isDrawerExpanded = false
+                                                } else {
+                                                    selectedBottomTab = tab
+                                                    coroutineScope.launch { bottomPagerState.animateScrollToPage(tab) }
+                                                }
+                                            },
+                                            isExpanded = true,
+                                            onToggleExpand = { isDrawerExpanded = false },
+                                            onSwipeUp = {},
+                                            onSwipeDown = { isDrawerExpanded = false },
+                                            showExpandButton = true,
+                                            accentColor = vibrantAnim,
+                                            onBase = onBase
+                                        )
+
+                                        HorizontalPager(
+                                            state = bottomPagerState,
+                                            beyondViewportPageCount = 1,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { page ->
+                                            when (page) {
+                                                0 -> YtmUpNextTab(
+                                                    nowPlaying = nowPlaying,
+                                                    accentColor = vibrantAnim,
+                                                    onBase = onBase,
+                                                    onOpenStreams = {
+                                                        selectedBottomTab = 2
+                                                        coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                                    }
+                                                )
+                                                1 -> EmbeddedLocalLibrary(accentColor = vibrantAnim)
+                                                2 -> EmbeddedStreamingLibrary(
+                                                    nowPlaying = nowPlaying,
+                                                    accentColor = vibrantAnim,
+                                                    onOpenCustomUrl = { showCustomStreamDialog = true }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Measure actual container height & width so multi-window, banners,
+                                // and 1.3x+ font scales never clip transport controls.
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .padding(horizontal = 24.dp)
+                                        .graphicsLayer {
+                                            alpha = animFullScreenFadeState.value
+                                            val sc = animFullScreenScaleState.value
+                                            scaleX = sc
+                                            scaleY = sc
+                                        }
+                                ) {
+                                    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                                    val estimatedControlsHeight = 290.dp * fontScale.coerceAtMost(1.35f)
+                                    val availableArtHeight = maxHeight - estimatedControlsHeight
+                                    val dynamicArtSize = minOf(availableArtHeight, maxWidth - 8.dp).coerceIn(112.dp, 308.dp)
+                                    val needsScroll = availableArtHeight < 112.dp
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(if (needsScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = if (needsScroll) Arrangement.spacedBy(14.dp) else Arrangement.SpaceEvenly
+                                    ) {
+                                        // Large 1:1 Rounded-Square Artwork or Visualizer Stage (watch_fragment)
+                                        YtmArtworkStage(
+                                            nowPlaying = nowPlaying,
+                                            stageMode = stageMode,
+                                            size = dynamicArtSize,
+                                            dominantColor = dominantAnim,
+                                            vibrantColor = vibrantAnim,
+                                            activeEqPreset = activeEqPreset,
+                                            onSwipeNext = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                playerViewModel.skipNext()
+                                            },
+                                            onSwipePrev = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                playerViewModel.skipPrevious()
+                                            },
+                                            onSwipeUp = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                isDrawerExpanded = true
+                                            },
+                                            onSwipeDown = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showExpandedSheet = true
+                                            },
+                                            onVerticalDragProgress = { fullScreenSwipeProgress = it },
+                                            onClick = {
+                                                if (!nowPlaying.isPlaying && nowPlaying.title.isEmpty()) {
+                                                    playerViewModel.togglePlayPause()
+                                                } else {
+                                                    stageMode = if (stageMode == 0) 1 else 0
+                                                }
+                                            }
+                                        )
+
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            // Left-Aligned Track Title + Subtitle + Save/More (current_song_view)
+                                            YtmTrackTitleRow(
+                                                nowPlaying = nowPlaying,
+                                                isLiked = isLiked,
+                                                onToggleLike = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    isLiked = !isLiked
+                                                    if (isLiked) isDisliked = false
+                                                },
+                                                onSaveToPlaylist = { showSaveCurrentToPlaylist = true },
+                                                onSwipeNext = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    playerViewModel.skipNext()
+                                                },
+                                                onSwipePrev = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    playerViewModel.skipPrevious()
+                                                },
+                                                onBase = onBase,
+                                                accentColor = vibrantAnim
+                                            )
+
+                                            // YouTube Music Frosted Action Pills Row (video_action_bar)
+                                            YtmActionPillsRow(
+                                                isLiked = isLiked,
+                                                isDisliked = isDisliked,
+                                                activeEqPreset = activeEqPreset,
+                                                isGlobalEqEnabled = isGlobalEqEnabled,
+                                                pillBg = pillBg,
+                                                onBase = onBase,
+                                                accentColor = vibrantAnim,
+                                                onLikeClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    isLiked = !isLiked
+                                                    if (isLiked) isDisliked = false
+                                                },
+                                                onDislikeClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    isDisliked = !isDisliked
+                                                    if (isDisliked) isLiked = false
+                                                },
+                                                onSaveClick = { showSaveCurrentToPlaylist = true },
+                                                onEqClick = { showEqQuickSheet = true },
+                                                onLiveStreamsClick = {
+                                                    selectedBottomTab = 2
+                                                    coroutineScope.launch { bottomPagerState.animateScrollToPage(2) }
+                                                    isDrawerExpanded = true
+                                                },
+                                                onStreamUrlClick = { showCustomStreamDialog = true },
+                                                onOpenFileClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }
+                                            )
+
+                                            // YouTube Music Scrubber Bar (time_bar)
+                                            YtmScrubberSection(
+                                                playerViewModel = playerViewModel,
+                                                nowPlaying = nowPlaying,
+                                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                                accentColor = vibrantAnim,
+                                                onBase = onBase
+                                            )
+
+                                            // YouTube Music 5-Button Transport Controls (controls_container)
+                                            YtmTransportControls(
+                                                nowPlaying = nowPlaying,
+                                                isBuffering = nowPlaying.isBuffering || isLocalBuffering,
+                                                accentColor = vibrantAnim,
+                                                onBase = onBase,
+                                                haptic = haptic,
+                                                playerViewModel = playerViewModel,
+                                                compact = false
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // ── 3. YouTube Music Collapsed Bottom Sheet Header (`player_bottom_sheet`) ──
+                                Surface(
+                                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                                    color = if (isDark) Color(0xFF1A1A1A) else sheetBg,
+                                    contentColor = onBase,
+                                    tonalElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .wrapContentHeight()
+                                ) {
+                                    YtmBottomTabsHeader(
+                                        selectedTab = selectedBottomTab,
+                                        onSelectTab = { tab ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedBottomTab = tab
+                                            coroutineScope.launch { bottomPagerState.animateScrollToPage(tab) }
+                                            isDrawerExpanded = true
+                                        },
+                                        isExpanded = false,
+                                        onToggleExpand = { isDrawerExpanded = true },
+                                        onSwipeUp = { isDrawerExpanded = true },
+                                        onSwipeDown = {},
+                                        showExpandButton = true,
+                                        accentColor = vibrantAnim,
+                                        onBase = onBase
+                                    )
+                                }
                             }
                         }
                     }
@@ -742,26 +1017,26 @@ fun HomePlayerScreen(
             }
         }
 
-        // ── Full-Screen Player Overlay with Faded + Scale + Slide Transition ──
+        // ── Full-Screen Player Overlay with Smooth YT Music Emphasized Slide + Fade ──
         AnimatedVisibility(
             visible = showExpandedSheet,
-            enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+            enter = fadeIn(animationSpec = tween(durationMillis = 240, easing = EqMotion.YtmDecelerateEasing)) +
                 scaleIn(
-                    initialScale = 0.95f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    initialScale = 0.96f,
+                    animationSpec = tween(durationMillis = 260, easing = EqMotion.YtmEmphasizedEasing)
                 ) +
                 slideInVertically(
-                    initialOffsetY = { fullHeight -> fullHeight / 8 },
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    initialOffsetY = { fullHeight -> fullHeight / 9 },
+                    animationSpec = tween(durationMillis = 260, easing = EqMotion.YtmEmphasizedEasing)
                 ),
-            exit = fadeOut(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+            exit = fadeOut(animationSpec = tween(durationMillis = 180, easing = EqMotion.YtmAccelerateEasing)) +
                 scaleOut(
-                    targetScale = 0.95f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    targetScale = 0.96f,
+                    animationSpec = tween(durationMillis = 190, easing = EqMotion.YtmAccelerateEasing)
                 ) +
                 slideOutVertically(
-                    targetOffsetY = { fullHeight -> fullHeight / 8 },
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    targetOffsetY = { fullHeight -> fullHeight / 9 },
+                    animationSpec = tween(durationMillis = 190, easing = EqMotion.YtmAccelerateEasing)
                 )
         ) {
             ExpandedPlayerSheet(
@@ -775,10 +1050,112 @@ fun HomePlayerScreen(
     }
 }
 
+@Composable
+private fun YtmPlayerStatusBanners(
+    isListenerEnabled: Boolean,
+    streamError: String?,
+    vibrantAnim: Color,
+    onBase: Color,
+    haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    context: Context,
+    playerViewModel: MusicPlayerViewModel,
+    horizontalPadding: Dp
+) {
+    // Notification Listener Banner when missing
+    AnimatedVisibility(visible = !isListenerEnabled) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = onBase.copy(alpha = 0.08f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 2.dp)
+                .heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    context.startActivity(playerViewModel.getListenerSettingsIntent())
+                }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = vibrantAnim,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Grant Notification Access to sync external apps",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onBase.copy(alpha = 0.88f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "ENABLE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = vibrantAnim
+                )
+            }
+        }
+    }
+
+    // Stream error banner if any stream failed
+    AnimatedVisibility(visible = streamError != null) {
+        streamError?.let { err ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding, vertical = 4.dp)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { LocalMediaController.clearStreamError() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss stream error",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // YOUTUBE MUSIC TOP BAR WITH "SONG | VISUALIZER" PILL SWITCHER
 // ═════════════════════════════════════════════════════════════════════════════
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun YtmTopBar(
     stageMode: Int,
@@ -787,13 +1164,20 @@ private fun YtmTopBar(
     accentColor: Color,
     onBase: Color,
     pillBg: Color,
+    isDrawerExpanded: Boolean = false,
+    onToggleDrawer: () -> Unit = {},
     onOpenStreamUrl: () -> Unit,
     onOpenFullSheet: () -> Unit,
     onVerticalDragProgress: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var topDragY by remember { mutableFloatStateOf(0f) }
-    Row(
+    val chevronRotState = animateFloatAsState(
+        targetValue = if (isDrawerExpanded) 180f else 0f,
+        animationSpec = EqMotion.SpatialStandard,
+        label = "ytmTopChevronRot"
+    )
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .pointerInput(Unit) {
@@ -813,103 +1197,168 @@ private fun YtmTopBar(
                     topDragY += delta
                     onVerticalDragProgress((kotlin.math.abs(topDragY) / 120f).coerceIn(0f, 1f))
                 }
-            },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            }
     ) {
-        // Left: YT Music Emblem + Source
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        val barWidth = maxWidth
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val showSourceLabel = sourceApp.isNotEmpty() && barWidth >= 420.dp
+        val sideAllowance = if (showSourceLabel) 224.dp else 152.dp
+        val maxPillWidth = (barWidth - sideAllowance).coerceAtLeast(136.dp)
+        val desiredSegmentWidth = (80.dp * fontScale.coerceAtMost(1.3f)).coerceAtMost(104.dp)
+        val segmentWidth = minOf(desiredSegmentWidth, (maxPillWidth - 8.dp) / 2f).coerceAtLeast(66.dp)
+        val segmentHeight = (34.dp * fontScale.coerceIn(1f, 1.2f)).coerceAtLeast(36.dp)
+        val totalPillWidth = segmentWidth * 2 + 6.dp
+        val canCenterOptically = !showSourceLabel && barWidth >= totalPillWidth + 200.dp
+
+        val pillContent: @Composable () -> Unit = {
+            val isDarkSurface = onBase.luminance() > 0.5f
+            val pillThumbFractionState = animateFloatAsState(
+                targetValue = if (stageMode == 0) 0f else 1f,
+                animationSpec = EqMotion.SpatialStandard,
+                label = "ytmSongVideoThumbOffset"
+            )
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(YtmRed),
-                contentAlignment = Alignment.Center
+                    .clip(RoundedCornerShape(50.dp))
+                    .background(if (isDarkSurface) Color(0xFF1D1D1D).copy(alpha = 0.92f) else pillBg)
+                    .padding(3.dp)
             ) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = pillThumbFractionState.value * segmentWidth.toPx()
+                        }
+                        .width(segmentWidth)
+                        .height(segmentHeight)
+                        .clip(RoundedCornerShape(50.dp))
+                        .background(
+                            if (isDarkSurface) Color(0xFF383838) else onBase.copy(alpha = 0.18f)
+                        )
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    listOf("Song", "Visualizer").forEachIndexed { idx, label ->
+                        val isSelected = stageMode == idx
+                        val capsuleTextColor by animateColorAsState(
+                            targetValue = if (isSelected) onBase else onBase.copy(alpha = 0.72f),
+                            animationSpec = tween(180),
+                            label = "stageCapsuleText_$idx"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(segmentWidth)
+                                .height(segmentHeight)
+                                .clip(RoundedCornerShape(50.dp))
+                                .semantics {
+                                    selected = isSelected
+                                    role = Role.Tab
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onStageModeChange(idx) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = capsuleTextColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                    }
+                }
             }
-            Column {
-                Text(
-                    text = "Music",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.4).sp
-                    ),
-                    color = onBase
-                )
-                if (sourceApp.isNotEmpty()) {
+        }
+
+        val leftActions: @Composable () -> Unit = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onToggleDrawer,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (isDrawerExpanded) "Show Watch Player" else "Expand Queue Sheet",
+                        tint = onBase,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .graphicsLayer { rotationZ = chevronRotState.value }
+                    )
+                }
+                if (showSourceLabel) {
                     Text(
                         text = sourceApp,
                         style = MaterialTheme.typography.labelSmall,
                         color = accentColor,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 72.dp)
                     )
                 }
             }
         }
 
-        // Center: YouTube Music "Song | Visualizer" Capsule Toggle
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50.dp))
-                .background(pillBg)
-                .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf("Song", "Visualizer").forEachIndexed { idx, label ->
-                val selected = stageMode == idx
+        val rightActions: @Composable () -> Unit = {
+            val castDeviceInfo by LocalMediaController.deviceInfo.collectAsState()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Jetpack Media3 Cast MediaRouteButton — auto-hides when no Cast routes exist
+                // and syncs state across local/remote DeviceInfo transitions.
+                key(castDeviceInfo) {
+                    CompositionLocalProvider(LocalContentColor provides onBase.copy(alpha = 0.9f)) {
+                        MediaRouteButton(modifier = Modifier.size(48.dp))
+                    }
+                }
+                IconButton(
+                    onClick = onOpenStreamUrl,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Link,
+                        contentDescription = "Play Stream URL",
+                        tint = onBase.copy(alpha = 0.9f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenFullSheet,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Full Screen Player",
+                        tint = onBase.copy(alpha = 0.9f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+
+        if (canCenterOptically) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.align(Alignment.CenterStart)) { leftActions() }
+                Box(modifier = Modifier.align(Alignment.Center)) { pillContent() }
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) { rightActions() }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                leftActions()
                 Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50.dp))
-                        .background(
-                            if (selected) onBase.copy(alpha = 0.18f)
-                            else Color.Transparent
-                        )
-                        .clickable { onStageModeChange(idx) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) onBase else onBase.copy(alpha = 0.6f)
-                    )
+                    pillContent()
                 }
-            }
-        }
-
-        // Right: Cast / Stream URL + Expand
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onOpenStreamUrl,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.Podcasts,
-                    contentDescription = "Play Stream URL",
-                    tint = onBase.copy(alpha = 0.8f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            IconButton(
-                onClick = onOpenFullSheet,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.OpenInFull,
-                    contentDescription = "Full Screen Player",
-                    tint = onBase.copy(alpha = 0.8f),
-                    modifier = Modifier.size(19.dp)
-                )
+                rightActions()
             }
         }
     }
@@ -940,13 +1389,18 @@ private fun YtmArtworkStage(
     var isDraggingStageY by remember { mutableStateOf(false) }
     val animatedDragXState = animateFloatAsState(
         targetValue = dragOffsetX,
-        animationSpec = if (isDraggingStageX) snap() else spring(dampingRatio = 0.78f, stiffness = 800f),
+        animationSpec = if (isDraggingStageX) snap() else EqMotion.SpatialStandard,
         label = "artSwipeX"
     )
     val animatedDragYState = animateFloatAsState(
         targetValue = dragOffsetY,
-        animationSpec = if (isDraggingStageY) snap() else spring(dampingRatio = 0.78f, stiffness = 800f),
+        animationSpec = if (isDraggingStageY) snap() else EqMotion.SpatialStandard,
         label = "artSwipeY"
+    )
+    val playingArtScaleState = animateFloatAsState(
+        targetValue = if (nowPlaying.isPlaying || stageMode == 1) 1f else 0.95f,
+        animationSpec = EqMotion.SpatialStandard,
+        label = "ytmPlayingArtScale"
     )
 
     Box(
@@ -955,10 +1409,13 @@ private fun YtmArtworkStage(
             .graphicsLayer {
                 val dx = animatedDragXState.value
                 val dy = animatedDragYState.value
+                val playScale = playingArtScaleState.value
                 translationX = dx
                 translationY = dy
-                rotationZ = (dx / 24f).coerceIn(-6f, 6f)
-                alpha = 1f - (kotlin.math.abs(dy) / 220f).coerceIn(0f, 0.55f)
+                scaleX = playScale
+                scaleY = playScale
+                rotationZ = (dx / 28f).coerceIn(-4f, 4f)
+                alpha = 1f - (kotlin.math.abs(dy) / 240f).coerceIn(0f, 0.45f)
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
@@ -1018,98 +1475,123 @@ private fun YtmArtworkStage(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        if (stageMode == 0) {
-            // Song (Artwork) Mode
-            val stageImageBitmap = remember(nowPlaying.albumArt) { nowPlaying.albumArt?.asImageBitmap() }
-            if (stageImageBitmap != null) {
-                Image(
-                    bitmap = stageImageBitmap,
-                    contentDescription = "Album Art",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (nowPlaying.isPlaying) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.65f),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
+        AnimatedContent(
+            targetState = stageMode,
+            transitionSpec = {
+                (fadeIn(tween(240)) + scaleIn(initialScale = 0.92f, animationSpec = EqMotion.SpatialFast))
+                    .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)))
+            },
+            label = "ytmStageModeSwitch"
+        ) { currentStageMode ->
+            if (currentStageMode == 0) {
+                // Song (Artwork) Mode
+                val stageImageBitmap = remember(nowPlaying.albumArt) { nowPlaying.albumArt?.asImageBitmap() }
+                if (stageImageBitmap != null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            bitmap = stageImageBitmap,
+                            contentDescription = "Album Art",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (nowPlaying.isPlaying) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp)
+                            ) {
+                                MiniVisualizer(
+                                    isPlaying = true,
+                                    color = vibrantColor,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .size(20.dp, 16.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Dynamic Vinyl Stage when no static bitmap is attached
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        MiniVisualizer(
-                            isPlaying = true,
-                            color = vibrantColor,
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .size(20.dp, 16.dp)
+                        VinylDisc(
+                            bitmap = null,
+                            isPlaying = nowPlaying.isPlaying,
+                            size = size * 0.72f,
+                            vinylRingColor = Color(0xFF1E1E24),
+                            showGrooves = true
                         )
                     }
                 }
             } else {
-                // Dynamic Vinyl Stage when no static bitmap is attached
+                // Visualizer Mode (responsive to compact landscape and tablet stage sizes)
+                val isCompactStage = size < 150.dp
                 Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0B0B10))
+                        .padding(if (isCompactStage) 10.dp else 16.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    VinylDisc(
-                        bitmap = null,
-                        isPlaying = nowPlaying.isPlaying,
-                        size = size * 0.72f,
-                        vinylRingColor = Color(0xFF1E1E24),
-                        showGrooves = true
-                    )
-                }
-            }
-        } else {
-            // Visualizer Mode
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0B0B10))
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(50.dp),
-                        color = vibrantColor.copy(alpha = 0.18f)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactStage) 6.dp else 10.dp),
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Text(
-                            text = "DSP · $activeEqPreset",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = vibrantColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (nowPlaying.isPlaying) {
-                        GradientVisualizerBars(
-                            colorFrom = dominantColor,
-                            colorTo = vibrantColor,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(size * 0.48f),
-                            barCount = 24
-                        )
-                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(50.dp),
+                            color = vibrantColor.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                text = "DSP · $activeEqPreset",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = vibrantColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(vibrantColor.copy(alpha = 0.35f))
-                        )
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (nowPlaying.isPlaying) {
+                                GradientVisualizerBars(
+                                    colorFrom = dominantColor,
+                                    colorTo = vibrantColor,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(0.85f),
+                                    barCount = if (isCompactStage) 16 else 24
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(vibrantColor.copy(alpha = 0.35f))
+                                )
+                            }
+                        }
+                        if (!isCompactStage) {
+                            Text(
+                                text = if (nowPlaying.isPlaying) "HIGH-RES ENGINE ACTIVE" else "TAP PLAY TO START ENGINE",
+                                style = MaterialTheme.typography.labelSmall,
+                                letterSpacing = 0.8.sp,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Text(
-                        text = if (nowPlaying.isPlaying) "HIGH-RES ENGINE ACTIVE" else "TAP PLAY TO START ENGINE",
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.sp,
-                        color = Color.White.copy(alpha = 0.65f)
-                    )
                 }
             }
         }
@@ -1211,43 +1693,61 @@ private fun YtmTrackTitleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.dynamicSp(),
-                    letterSpacing = (-0.4).sp
-                ),
-                color = onBase,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = displaySubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = onBase.copy(alpha = 0.68f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.ThumbUp,
-                    contentDescription = "Like",
-                    tint = if (isLiked) accentColor else onBase.copy(alpha = 0.65f),
-                    modifier = Modifier.size(20.dp)
+        AnimatedContent(
+            targetState = displayTitle to displaySubtitle,
+            transitionSpec = { EqMotion.metadataSlideTransition() },
+            modifier = Modifier.weight(1f),
+            label = "ytmTrackMetadataMorph"
+        ) { (title, subtitle) ->
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.dynamicSp(),
+                        letterSpacing = (-0.4).sp
+                    ),
+                    color = onBase,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = onBase.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onSaveToPlaylist, modifier = Modifier.size(38.dp)) {
+        }
+
+        val likeBtnScaleState = animateFloatAsState(
+            targetValue = if (isLiked) 1.22f else 1f,
+            animationSpec = EqMotion.SpatialBouncy,
+            label = "ytmLikeBounce"
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleLike, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.ThumbUp,
+                    contentDescription = if (isLiked) "Remove like" else "Like track",
+                    tint = if (isLiked) accentColor else onBase.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .size(21.dp)
+                        .graphicsLayer {
+                            val s = likeBtnScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
+            IconButton(onClick = onSaveToPlaylist, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     contentDescription = "Save to playlist",
-                    tint = onBase.copy(alpha = 0.65f),
-                    modifier = Modifier.size(22.dp)
+                    tint = onBase.copy(alpha = 0.78f),
+                    modifier = Modifier.size(23.dp)
                 )
             }
         }
@@ -1261,12 +1761,14 @@ private fun YtmTrackTitleRow(
 @Composable
 private fun YtmActionPillsRow(
     isLiked: Boolean,
+    isDisliked: Boolean = false,
     activeEqPreset: String,
     isGlobalEqEnabled: Boolean,
     pillBg: Color,
     onBase: Color,
     accentColor: Color,
     onLikeClick: () -> Unit,
+    onDislikeClick: () -> Unit = {},
     onSaveClick: () -> Unit,
     onEqClick: () -> Unit,
     onLiveStreamsClick: () -> Unit,
@@ -1278,27 +1780,78 @@ private fun YtmActionPillsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // EQ Preset Pill
+        // 1. Authentic YouTube Music Combined ThumbUp | ThumbDown Pill (40dp ergonomic touch height)
+        item {
+            Surface(
+                shape = RoundedCornerShape(50.dp),
+                color = pillBg,
+                contentColor = onBase,
+                modifier = Modifier.heightIn(min = 40.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(50.dp))
+                            .clickable(onClick = onLikeClick)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ThumbUp,
+                            contentDescription = if (isLiked) "Remove like" else "Like track",
+                            tint = if (isLiked) accentColor else onBase,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isLiked) "Liked" else "Like",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isLiked) accentColor else onBase,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(onBase.copy(alpha = 0.22f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .widthIn(min = 40.dp)
+                            .clip(RoundedCornerShape(50.dp))
+                            .clickable(onClick = onDislikeClick)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ThumbDown,
+                            contentDescription = if (isDisliked) "Remove dislike" else "Dislike track",
+                            tint = if (isDisliked) accentColor else onBase.copy(alpha = 0.85f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+        // 2. EQ Preset Pill
         item {
             YtmActionPill(
                 icon = Icons.Rounded.GraphicEq,
                 label = if (isGlobalEqEnabled) "EQ: $activeEqPreset" else "EQ: Off",
-                containerColor = if (isGlobalEqEnabled) accentColor.copy(alpha = 0.18f) else pillBg,
-                contentColor = if (isGlobalEqEnabled) accentColor else onBase,
+                containerColor = if (isGlobalEqEnabled) accentColor.copy(alpha = 0.22f) else pillBg,
+                contentColor = onBase,
+                iconTint = if (isGlobalEqEnabled) accentColor else onBase,
                 onClick = onEqClick
             )
         }
-        // Live Streams Pill
-        item {
-            YtmActionPill(
-                icon = Icons.Rounded.Radio,
-                label = "Live Streams",
-                containerColor = pillBg,
-                contentColor = onBase,
-                onClick = onLiveStreamsClick
-            )
-        }
-        // Save Pill
+        // 3. Save Pill
         item {
             YtmActionPill(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -1308,17 +1861,17 @@ private fun YtmActionPillsRow(
                 onClick = onSaveClick
             )
         }
-        // Like Pill
+        // 4. Live Streams Pill
         item {
             YtmActionPill(
-                icon = Icons.Rounded.ThumbUp,
-                label = if (isLiked) "Liked" else "Like",
-                containerColor = if (isLiked) accentColor.copy(alpha = 0.2f) else pillBg,
-                contentColor = if (isLiked) accentColor else onBase,
-                onClick = onLikeClick
+                icon = Icons.Rounded.Radio,
+                label = "Live Streams",
+                containerColor = pillBg,
+                contentColor = onBase,
+                onClick = onLiveStreamsClick
             )
         }
-        // Custom Stream URL Pill
+        // 5. Custom Stream URL Pill
         item {
             YtmActionPill(
                 icon = Icons.Rounded.Link,
@@ -1328,7 +1881,7 @@ private fun YtmActionPillsRow(
                 onClick = onStreamUrlClick
             )
         }
-        // Open Local Audio File Pill
+        // 6. Open Local Audio File Pill
         item {
             YtmActionPill(
                 icon = Icons.Rounded.FolderOpen,
@@ -1347,31 +1900,40 @@ private fun YtmActionPill(
     label: String,
     containerColor: Color,
     contentColor: Color,
+    iconTint: Color = contentColor,
     onClick: () -> Unit
 ) {
+    val pillInteraction = remember { MutableInteractionSource() }
+    val animBg by animateColorAsState(containerColor, tween(200), label = "pillBgAnim")
+    val animContent by animateColorAsState(contentColor, tween(200), label = "pillContentAnim")
+    val animIconTint by animateColorAsState(iconTint, tween(200), label = "pillIconAnim")
     Surface(
         shape = RoundedCornerShape(50.dp),
-        color = containerColor,
+        color = animBg,
+        contentColor = animContent,
         modifier = Modifier
+            .heightIn(min = 40.dp)
+            .pressScale(pillInteraction, pressedScale = 0.94f)
             .clip(RoundedCornerShape(50.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = pillInteraction, indication = LocalIndication.current, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = contentColor,
+                tint = animIconTint,
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = contentColor
+                color = animContent,
+                maxLines = 1
             )
         }
     }
@@ -1446,21 +2008,30 @@ private fun YtmScrubberSection(
                     )
                     Text(
                         text = if (isBuffering) "CONNECTING TO STREAM…" else "LIVE BROADCAST",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.8.sp
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = onBase.copy(alpha = 0.75f)
                     )
                 }
-                Text(
-                    text = "STOP STREAM",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = accentColor,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { LocalMediaController.stopRadioStream() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "STOP STREAM",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.6.sp
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentColor
+                    )
+                }
             }
         }
     } else if (nowPlaying.durationMs > 0L) {
@@ -1476,7 +2047,7 @@ private fun YtmScrubberSection(
                 onSeek = { f -> playerViewModel.seekTo((f * duration).toLong()) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp)
+                    .height(40.dp)
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1484,13 +2055,17 @@ private fun YtmScrubberSection(
             ) {
                 Text(
                     text = formatDuration(pos),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onBase.copy(alpha = 0.55f)
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = onBase.copy(alpha = 0.78f)
                 )
                 Text(
                     text = formatDuration(duration),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onBase.copy(alpha = 0.55f)
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = onBase.copy(alpha = 0.78f)
                 )
             }
         }
@@ -1528,16 +2103,24 @@ private fun YtmScrubberSection(
                     )
                     Text(
                         text = "READY TO STREAM",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.6.sp
+                        ),
                         fontWeight = FontWeight.Bold,
-                        color = onBase.copy(alpha = 0.7f)
+                        color = onBase.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
                     text = "LIVE RADIO • 8-BAND EQ",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 0.6.sp
+                    ),
                     fontWeight = FontWeight.SemiBold,
-                    color = onBase.copy(alpha = 0.5f)
+                    color = onBase.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1638,8 +2221,8 @@ private fun YtmTransportControls(
     playerViewModel: MusicPlayerViewModel,
     compact: Boolean
 ) {
-    val playBtnSize = if (compact) 56.dp else 64.dp
-    val skipIconSize = if (compact) 28.dp else 34.dp
+    val playBtnSize = if (compact) 56.dp else 72.dp
+    val skipIconSize = if (compact) 28.dp else 36.dp
     val canPrev = nowPlaying.canSkipPrevious || nowPlaying.isLiveStream || nowPlaying.title.isEmpty()
     val canNext = nowPlaying.canSkipNext || nowPlaying.isLiveStream || nowPlaying.title.isEmpty()
 
@@ -1691,25 +2274,33 @@ private fun YtmTransportControls(
                     modifier = Modifier.size(playBtnSize + 6.dp)
                 )
             }
+            val playInteraction = remember { MutableInteractionSource() }
             Surface(
                 shape = CircleShape,
                 color = onBase,
                 shadowElevation = 8.dp,
                 modifier = Modifier
                     .size(playBtnSize)
+                    .pressScale(playInteraction, pressedScale = 0.88f)
                     .clip(CircleShape)
-                    .clickable {
+                    .clickable(interactionSource = playInteraction, indication = null) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         playerViewModel.togglePlayPause()
                     }
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (nowPlaying.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (nowPlaying.isPlaying) "Pause" else "Play",
-                        tint = if (onBase.luminance() > 0.5f) Color.Black else Color.White,
-                        modifier = Modifier.size(if (compact) 28.dp else 34.dp)
-                    )
+                    AnimatedContent(
+                        targetState = nowPlaying.isPlaying,
+                        transitionSpec = { EqMotion.iconMorphTransition() },
+                        label = "ytmPlayPauseIconMorph"
+                    ) { playing ->
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playing) "Pause" else "Play",
+                            tint = if (onBase.luminance() > 0.5f) Color.Black else Color.White,
+                            modifier = Modifier.size(if (compact) 28.dp else 34.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1777,6 +2368,7 @@ private fun YtmMiniPlayerBar(
 
     Surface(
         color = sheetBg,
+        contentColor = onBase,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1851,22 +2443,31 @@ private fun YtmMiniPlayerBar(
                 Spacer(Modifier.width(12.dp))
 
                 val defaultStation = remember { RadioRepository.CURATED_STREAMS.first() }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = nowPlaying.title.ifEmpty { defaultStation.name },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = onBase,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = nowPlaying.artist.ifEmpty { "${defaultStation.countryFlag} ${defaultStation.country} • Tap to expand" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onBase.copy(alpha = 0.65f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                val miniTitle = nowPlaying.title.ifEmpty { defaultStation.name }
+                val miniSub = nowPlaying.artist.ifEmpty { "${defaultStation.countryFlag} ${defaultStation.country} • Tap to expand" }
+                AnimatedContent(
+                    targetState = miniTitle to miniSub,
+                    transitionSpec = { EqMotion.metadataSlideTransition() },
+                    modifier = Modifier.weight(1f),
+                    label = "miniPlayerMetadataMorph"
+                ) { (titleText, subText) ->
+                    Column {
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = onBase,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onBase.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (isBuffering) {
@@ -1879,11 +2480,17 @@ private fun YtmMiniPlayerBar(
                     )
                 } else {
                     IconButton(onClick = { playerViewModel.togglePlayPause() }) {
-                        Icon(
-                            imageVector = if (nowPlaying.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = onBase
-                        )
+                        AnimatedContent(
+                            targetState = nowPlaying.isPlaying,
+                            transitionSpec = { EqMotion.iconMorphTransition() },
+                            label = "miniPlayPauseIconMorph"
+                        ) { playing ->
+                            Icon(
+                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                tint = onBase
+                            )
+                        }
                     }
                 }
 
@@ -2031,12 +2638,14 @@ private fun YtmBottomTabsHeader(
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    letterSpacing = 0.8.sp,
+                                    letterSpacing = 0.4.sp,
                                     fontSize = 12.dynamicSp()
                                 ),
                                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (selected) onBase else onBase.copy(alpha = 0.55f),
-                                maxLines = 1
+                                color = if (selected) onBase else onBase.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     )
@@ -2044,14 +2653,20 @@ private fun YtmBottomTabsHeader(
             }
 
             if (showExpandButton) {
+                val expandChevronRotState = animateFloatAsState(
+                    targetValue = if (isExpanded) 180f else 0f,
+                    animationSpec = EqMotion.SpatialFast,
+                    label = "drawerChevronRot"
+                )
                 IconButton(
                     onClick = onToggleExpand,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
-                        imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
                         contentDescription = if (isExpanded) "Collapse list" else "Expand list",
-                        tint = onBase.copy(alpha = 0.7f)
+                        tint = onBase.copy(alpha = 0.78f),
+                        modifier = Modifier.graphicsLayer { rotationZ = expandChevronRotState.value }
                     )
                 }
             }
@@ -2288,11 +2903,13 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
     var newPlaylistName by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            tracks = repository.getTracks()
-            albums = repository.getAlbums()
-            artists = repository.getArtists()
+        val (loadedTracks, loadedAlbums, loadedArtists) = withContext(Dispatchers.IO) {
+            val t = repository.getTracks()
+            Triple(t, repository.getAlbums(t), repository.getArtists(t))
         }
+        tracks = loadedTracks
+        albums = loadedAlbums
+        artists = loadedArtists
         isLoading = false
     }
 
@@ -2384,7 +3001,11 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             val subTabs = listOf("Songs", "Albums", "Artists", "Playlists")
-            itemsIndexed(subTabs) { idx, title ->
+            itemsIndexed(
+                items = subTabs,
+                key = { _, title -> title },
+                contentType = { _, _ -> "library_sub_tab" }
+            ) { idx, title ->
                 val selected = selectedSubTab == idx
                 YtmFilterChip(
                     label = title,
@@ -2393,7 +3014,7 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                     onClick = { selectedSubTab = idx }
                 )
             }
-            item {
+            item(key = "open_file", contentType = "library_sub_tab") {
                 YtmFilterChip(
                     label = "+ Open File",
                     selected = false,
@@ -2416,7 +3037,11 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                     EmptyLocalState(onPickFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) })
                 } else {
                     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                        itemsIndexed(tracks, key = { _, it -> it.id }) { index, track ->
+                        itemsIndexed(
+                            items = tracks,
+                            key = { _, it -> it.id },
+                            contentType = { _, _ -> "local_track" }
+                        ) { index, track ->
                             var menuExpanded by remember { mutableStateOf(false) }
                             Row(
                                 modifier = Modifier
@@ -2498,7 +3123,11 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                     EmptyLocalState(onPickFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) })
                 } else {
                     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(albums, key = { it.id }) { album ->
+                        items(
+                            items = albums,
+                            key = { it.id },
+                            contentType = { "local_album" }
+                        ) { album ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2546,7 +3175,11 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                     EmptyLocalState(onPickFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) })
                 } else {
                     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                        items(artists, key = { it.id }) { artist ->
+                        items(
+                            items = artists,
+                            key = { it.id },
+                            contentType = { "local_artist" }
+                        ) { artist ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2617,7 +3250,11 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                             }
                         }
                     } else {
-                        items(playlists, key = { it.id }) { playlist: PlaylistEntity ->
+                        items(
+                            items = playlists,
+                            key = { it.id },
+                            contentType = { "local_playlist" }
+                        ) { playlist: PlaylistEntity ->
                             val playlistTracks by libraryViewModel.getTracksForPlaylist(playlist.id)
                                 .collectAsState(initial = emptyList())
                             Row(
@@ -2627,7 +3264,7 @@ private fun EmbeddedLocalLibrary(accentColor: Color = YtmRed) {
                                         if (playlistTracks.isNotEmpty()) {
                                             LocalMediaController.playUris(
                                                 context,
-                                                playlistTracks.map { Uri.parse(it.trackUri) }
+                                                playlistTracks.map { it.trackUri.toUri() }
                                             )
                                         } else {
                                             Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
@@ -2721,13 +3358,15 @@ private fun EmbeddedStreamingLibrary(
     val onBase = MaterialTheme.colorScheme.onBackground
 
     val isSpotifyConnected by StreamingAuthState.isSpotifyConnected.collectAsState()
+    val isTidalConnected by StreamingAuthState.isTidalConnected.collectAsState()
     val spotifyTracks by SpotifyRepository.tracks.collectAsState()
-    val spotifyPlaylists by SpotifyRepository.playlists.collectAsState()
     val isSpotifyLoading by SpotifyRepository.isLoading.collectAsState()
 
     val streamCategories = remember {
         listOf(
             "Featured Live",
+            "TIDAL",
+            "Spotify",
             "Chill & Lo-Fi",
             "Pop",
             "Electronic",
@@ -2735,7 +3374,6 @@ private fun EmbeddedStreamingLibrary(
             "Rock",
             "Jazz",
             "Classical",
-            "Spotify",
             "Streaming Apps"
         )
     }
@@ -2750,7 +3388,7 @@ private fun EmbeddedStreamingLibrary(
     // Load stations when category or search changes.
     // PERF: cached lists render instantly (no spinner, no list jump on tab revisit).
     LaunchedEffect(selectedCategory, searchQuery) {
-        if (selectedCategory == "Spotify" || selectedCategory == "Streaming Apps") return@LaunchedEffect
+        if (selectedCategory == "Spotify" || selectedCategory == "TIDAL" || selectedCategory == "Streaming Apps") return@LaunchedEffect
         if (searchQuery.isNotBlank()) {
             delay(300)
             isStationsLoading = true
@@ -2797,6 +3435,16 @@ private fun EmbeddedStreamingLibrary(
         }
     }
 
+    // Re-load TIDAL library when connected
+    LaunchedEffect(isTidalConnected) {
+        if (isTidalConnected &&
+            com.geofelixprimesolution.eqking.streaming.TidalRepository.tracks.value.isEmpty() &&
+            !com.geofelixprimesolution.eqking.streaming.TidalRepository.isLoading.value
+        ) {
+            com.geofelixprimesolution.eqking.streaming.TidalRepository.loadLibrary(context)
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // ── 1. YouTube Music Mood / Genre Filter Pills ───────────────────────
         LazyRow(
@@ -2818,14 +3466,18 @@ private fun EmbeddedStreamingLibrary(
                     }
                 )
             }
-            items(streamCategories) { category ->
+            items(
+                items = streamCategories,
+                key = { it },
+                contentType = { "stream_category_chip" }
+            ) { category ->
                 YtmFilterChip(
                     label = category,
                     selected = selectedCategory == category,
                     accentColor = accentColor,
                     onClick = {
                         selectedCategory = category
-                        if (category == "Spotify" || category == "Streaming Apps") {
+                        if (category == "Spotify" || category == "TIDAL" || category == "Streaming Apps") {
                             searchQuery = ""
                             isSearchExpanded = false
                         }
@@ -2849,24 +3501,26 @@ private fun EmbeddedStreamingLibrary(
                     context = context,
                     onBase = onBase,
                     isSpotifyConnected = isSpotifyConnected,
-                    onSwitchToSpotifyTab = { selectedCategory = "Spotify" }
+                    isTidalConnected = isTidalConnected,
+                    onSwitchToSpotifyTab = { selectedCategory = "Spotify" },
+                    onSwitchToTidalTab = { selectedCategory = "TIDAL" }
                 )
             }
 
             "Spotify" -> {
-                SpotifyStreamingSubView(
+                com.geofelixprimesolution.eqking.ui.streaming.SpotifyStreamingHubView(
                     context = context,
-                    isSpotifyConnected = isSpotifyConnected,
-                    isSpotifyLoading = isSpotifyLoading,
-                    spotifyTracks = spotifyTracks,
-                    spotifyPlaylists = spotifyPlaylists,
                     onBase = onBase,
-                    onRetry = {
-                        val token = StreamingAuthState.spotifyAccessToken.value
-                        if (token.isNotEmpty()) {
-                            coroutineScope.launch { SpotifyRepository.loadLibrary(context, token) }
-                        }
+                    onOpenSpotifyApp = {
+                        launchOrOpenStore(context, listOf("com.spotify.music"), "Spotify")
                     }
+                )
+            }
+
+            "TIDAL" -> {
+                com.geofelixprimesolution.eqking.ui.streaming.TidalStreamingHubView(
+                    context = context,
+                    onBase = onBase
                 )
             }
 
@@ -3075,14 +3729,19 @@ private fun StreamingAppsBridgeList(
     context: Context,
     onBase: Color,
     isSpotifyConnected: Boolean,
-    onSwitchToSpotifyTab: () -> Unit
+    isTidalConnected: Boolean,
+    onSwitchToSpotifyTab: () -> Unit,
+    onSwitchToTidalTab: () -> Unit
 ) {
+    val isDark = onBase.luminance() > 0.5f
+    val tidalColor = if (isDark) Color(0xFF00E5FF) else Color(0xFF007799)
+    val deezerColor = if (isDark) Color(0xFFFEAA2D) else Color(0xFFC77700)
     val apps = listOf(
         Triple("YouTube Music", listOf("com.google.android.apps.youtube.music", "app.revanced.android.apps.youtube.music"), YtmRed),
-        Triple("Spotify", listOf("com.spotify.music"), Color(0xFF1DB954)),
+        Triple("Spotify", listOf("com.spotify.music"), if (isDark) Color(0xFF1DB954) else Color(0xFF148A3C)),
         Triple("Apple Music", listOf("com.apple.android.music"), Color(0xFFFA243C)),
-        Triple("Tidal", listOf("com.aspiro.tidal", "com.tidal.android"), Color(0xFF00FFFF)),
-        Triple("Deezer", listOf("deezer.android.app"), Color(0xFFFEAA2D)),
+        Triple("Tidal", listOf("com.aspiro.tidal", "com.tidal.android"), tidalColor),
+        Triple("Deezer", listOf("deezer.android.app"), deezerColor),
         Triple("SoundCloud", listOf("com.soundcloud.android"), Color(0xFFFF5500))
     )
 
@@ -3098,7 +3757,11 @@ private fun StreamingAppsBridgeList(
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
-        items(apps) { (name, pkgs, brandColor) ->
+        items(
+            items = apps,
+            key = { it.first },
+            contentType = { "streaming_app_card" }
+        ) { (name, pkgs, brandColor) ->
             val isInstalled = remember(pkgs) {
                 pkgs.any { context.packageManager.getLaunchIntentForPackage(it) != null }
             }
@@ -3108,10 +3771,10 @@ private fun StreamingAppsBridgeList(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        if (name == "Spotify" && isSpotifyConnected) {
-                            onSwitchToSpotifyTab()
-                        } else {
-                            launchOrOpenStore(context, pkgs, name)
+                        when {
+                            name == "Spotify" && isSpotifyConnected -> onSwitchToSpotifyTab()
+                            name == "Tidal" && isTidalConnected -> onSwitchToTidalTab()
+                            else -> launchOrOpenStore(context, pkgs, name)
                         }
                     }
             ) {
@@ -3137,265 +3800,20 @@ private fun StreamingAppsBridgeList(
                             color = onBase
                         )
                         Text(
-                            text = if (isInstalled) "Installed • Tap to launch & equalize" else "Tap to open or install",
+                            text = when {
+                                name == "Tidal" && isTidalConnected -> "Connected • Tap for native in-app streaming"
+                                name == "Spotify" && isSpotifyConnected -> "Connected • Tap for in-app Connect hub"
+                                isInstalled -> "Installed • Tap to launch & equalize"
+                                else -> "Tap to open or install"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isInstalled) brandColor else onBase.copy(alpha = 0.55f)
+                            color = if (isInstalled || (name == "Tidal" && isTidalConnected) || (name == "Spotify" && isSpotifyConnected)) brandColor else onBase.copy(alpha = 0.55f)
                         )
                     }
                     TextButton(
                         onClick = { launchOrOpenStore(context, pkgs, name) }
                     ) {
                         Text("OPEN", color = brandColor, fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpotifyStreamingSubView(
-    context: Context,
-    isSpotifyConnected: Boolean,
-    isSpotifyLoading: Boolean,
-    spotifyTracks: List<LibraryTrack>,
-    spotifyPlaylists: List<com.geofelixprimesolution.eqking.streaming.SpotifyPlaylist>,
-    onBase: Color,
-    onRetry: () -> Unit
-) {
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1DB954)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("S", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 12.dynamicSp())
-                    }
-                    Text(
-                        text = if (isSpotifyConnected) "Spotify Connected" else "Connect Spotify Account",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = onBase
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            launchOrOpenStore(context, listOf("com.spotify.music"), "Spotify")
-                        },
-                        shape = RoundedCornerShape(50.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text("Open App", fontSize = 12.dynamicSp())
-                    }
-                    Button(
-                        onClick = {
-                            if (!isSpotifyConnected) {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse(SpotifyManager.getAuthorizationUrl(context))
-                                    )
-                                )
-                            } else {
-                                StreamingAuthState.setSpotifyConnected(context, false)
-                                StreamingAuthState.clearSpotifyToken(context)
-                                SpotifyRepository.clear()
-                            }
-                        },
-                        shape = RoundedCornerShape(50.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSpotifyConnected) onBase.copy(alpha = 0.12f) else Color(0xFF1DB954)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (isSpotifyConnected) "Disconnect" else "Sign In",
-                            color = if (isSpotifyConnected) onBase else Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.dynamicSp()
-                        )
-                    }
-                }
-            }
-        }
-
-        if (isSpotifyLoading && spotifyTracks.isEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF1DB954),
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text("Syncing Spotify library…", color = Color(0xFF1DB954))
-                }
-            }
-        } else if (isSpotifyConnected && spotifyTracks.isEmpty() && spotifyPlaylists.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        "No tracks returned from Spotify API",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = onBase
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954))
-                    ) {
-                        Text("Retry Sync", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        } else {
-            if (spotifyPlaylists.isNotEmpty()) {
-                item {
-                    Text(
-                        "Your Spotify Playlists",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFF1DB954),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(spotifyPlaylists, key = { "sp_pl_${it.id}" }) { pl ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = onBase.copy(alpha = 0.06f),
-                                modifier = Modifier
-                                    .width(140.dp)
-                                    .clickable {
-                                        try {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("spotify:playlist:${pl.id}"))
-                                            )
-                                        } catch (_: Exception) {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/playlist/${pl.id}"))
-                                            )
-                                        }
-                                    }
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        pl.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = onBase,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "${pl.trackCount} songs",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF1DB954)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (spotifyTracks.isNotEmpty()) {
-                item {
-                    Text(
-                        "Liked Songs · Spotify",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFF1DB954),
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
-                items(spotifyTracks, key = { "sp_${it.id}" }) { track ->
-                    val albumArtUrl = remember(track.albumId) {
-                        SpotifyRepository.albumArtCache[track.albumId]
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                val uri = track.uri
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                                } catch (_: Exception) {
-                                    val id = uri.toString().removePrefix("spotify:track:")
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/track/$id"))
-                                    )
-                                }
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1A2A1A)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (albumArtUrl != null) {
-                                AsyncImage(
-                                    model = albumArtUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(Icons.Rounded.MusicNote, null, tint = Color(0xFF1DB954))
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                track.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = onBase,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                track.artist,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF1DB954),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color(0xFF1DB954)
-                        )
                     }
                 }
             }
@@ -3415,21 +3833,39 @@ private fun YtmFilterChip(
     onClick: () -> Unit
 ) {
     val onBase = MaterialTheme.colorScheme.onBackground
+    val chipInteraction = remember { MutableInteractionSource() }
+    val chipBg by animateColorAsState(
+        targetValue = if (selected) onBase else onBase.copy(alpha = 0.08f),
+        animationSpec = tween(200),
+        label = "filterChipBg"
+    )
+    val chipTextColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.background else onBase,
+        animationSpec = tween(200),
+        label = "filterChipText"
+    )
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = if (selected) onBase else onBase.copy(alpha = 0.08f),
-        border = if (selected) null else BorderStroke(1.dp, onBase.copy(alpha = 0.12f)),
+        color = chipBg,
+        border = if (selected) null else BorderStroke(1.dp, onBase.copy(alpha = 0.14f)),
         modifier = Modifier
+            .heightIn(min = 36.dp)
+            .pressScale(chipInteraction, pressedScale = 0.94f)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = chipInteraction, indication = LocalIndication.current, onClick = onClick)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.background else onBase,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = chipTextColor,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -3506,11 +3942,14 @@ private fun QuickEqPresetModal(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp)
         ) {
             Row(
@@ -3521,7 +3960,8 @@ private fun QuickEqPresetModal(
                 Text(
                     "Quick Sound Tuning",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Switch(
                     checked = isGlobalEqEnabled,
@@ -3534,6 +3974,7 @@ private fun QuickEqPresetModal(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (selected) accentColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = if (selected) BorderStroke(1.dp, accentColor) else null,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3553,7 +3994,8 @@ private fun QuickEqPresetModal(
                         Text(
                             name,
                             style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         if (selected) {
                             Icon(Icons.Rounded.Check, contentDescription = null, tint = accentColor)
@@ -3577,10 +4019,10 @@ private fun launchOrOpenStore(context: Context, packageNames: List<String>, appL
     val primaryPkg = packageNames.firstOrNull() ?: return
     Toast.makeText(context, "Opening $appLabel…", Toast.LENGTH_SHORT).show()
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$primaryPkg")))
+        context.startActivity(Intent(Intent.ACTION_VIEW, "market://details?id=$primaryPkg".toUri()))
     } catch (_: Exception) {
         context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$primaryPkg"))
+            Intent(Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$primaryPkg".toUri())
         )
     }
 }

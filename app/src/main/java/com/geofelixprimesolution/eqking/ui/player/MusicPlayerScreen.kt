@@ -5,6 +5,11 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.NavigationEventTransitionState
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,8 +24,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
@@ -31,9 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -60,8 +67,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.palette.graphics.Palette
-import android.content.res.Configuration
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.luminance
+import com.geofelixprimesolution.eqking.ui.theme.EqMotion
+import com.geofelixprimesolution.eqking.ui.theme.ensureReadableAccent
+import com.geofelixprimesolution.eqking.ui.theme.pressScale
 import kotlin.math.absoluteValue
 import kotlin.math.sin
 
@@ -71,10 +80,9 @@ import kotlin.math.sin
 //  Dynamic palette · Gradient visualizer · Squishy seekbar with thumb
 // ═══════════════════════════════════════════════════════════════
 
-// ─── M3 Expressive Spring Tokens ───────────────────────────────
-// Spatial springs: overshoot & bounce for physical movement
-private val SpringSpatialFast    = spring<Float>(dampingRatio = 0.60f, stiffness = 900f)
-private val SpringSpatialHero    = spring<Float>(dampingRatio = 0.38f, stiffness = 280f) // noticeable overshoot
+// ─── YouTube Music Smooth Spring Tokens ───────────────────────
+private val SpringSpatialFast    = spring<Float>(dampingRatio = 0.86f, stiffness = 720f)
+private val SpringSpatialHero    = spring<Float>(dampingRatio = 0.88f, stiffness = 420f)
 
 @Immutable
 data class ArtPalette(
@@ -97,12 +105,13 @@ fun rememberArtPalette(bitmap: Bitmap?): ArtPalette {
                 .maximumColorCount(16)
                 .generate()
             val dom = p.getDominantColor(0xFFFF5449.toInt())
-            val vib = p.getVibrantColor(dom)
+            val vibRaw = p.getVibrantColor(p.getLightVibrantColor(dom))
+            val vibColor = Color(vibRaw)
             val mut = p.getMutedColor(0xFF534341.toInt())
             val dv  = p.getDarkVibrantColor(0xFF2D2221.toInt())
             val lv  = p.getLightVibrantColor(0xFFFFDAD4.toInt())
-            val lum = (0.299 * ((dom shr 16) and 0xFF) + 0.587 * ((dom shr 8) and 0xFF) + 0.114 * (dom and 0xFF)) / 255.0
-            ArtPalette(Color(dom), Color(vib), Color(mut), Color(dv), Color(lv), if (lum > 0.5) Color.Black else Color.White)
+            val vibLum = (0.299 * ((vibRaw shr 16) and 0xFF) + 0.587 * ((vibRaw shr 8) and 0xFF) + 0.114 * (vibRaw and 0xFF)) / 255.0
+            ArtPalette(Color(dom), vibColor, Color(mut), Color(dv), Color(lv), if (vibLum > 0.52) Color.Black else Color.White)
         }
     }
     return state
@@ -202,14 +211,21 @@ fun NowPlayingCard(
                     Spacer(Modifier.width(8.dp))
                     val ppInteraction = remember { MutableInteractionSource() }
                     val ppPressed by ppInteraction.collectIsPressedAsState()
-                    val ppScale by animateFloatAsState(if (ppPressed) 0.88f else 1f, SpringSpatialFast, label = "ppScaleC")
+                    val ppScaleState = animateFloatAsState(if (ppPressed) 0.88f else 1f, SpringSpatialFast, label = "ppScaleC")
                     Surface(
                         shape = CircleShape,
                         color = accentColor,
-                        modifier = Modifier.size(50.dp).scale(ppScale).clickable(interactionSource = ppInteraction, indication = null) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            playerViewModel.togglePlayPause()
-                        }
+                        modifier = Modifier
+                            .size(50.dp)
+                            .graphicsLayer {
+                                val s = ppScaleState.value
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clickable(interactionSource = ppInteraction, indication = null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                playerViewModel.togglePlayPause()
+                            }
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                             Crossfade(targetState = nowPlaying.isPlaying, animationSpec = tween(200), label = "pp") { p ->
@@ -278,21 +294,35 @@ fun ExpandedPlayerSheet(
                 if (playlists.isEmpty()) {
                     Text("No playlists yet. Create one in the Library tab.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    LazyColumn {
-                        items(playlists) { pl ->
-                            Text(
-                                text = pl.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    val track = com.geofelixprimesolution.eqking.audio.LibraryTrack(
-                                        id = 0L, title = displayTitle, artist = displayArtist,
-                                        albumId = 0L, album = nowPlaying.album,
-                                        durationMs = nowPlaying.durationMs, uri = android.net.Uri.EMPTY
-                                    )
-                                    libraryViewModel.addTrackToPlaylist(pl.id, track)
-                                    showAddToPlaylistDialog = false
-                                }.padding(vertical = 12.dp)
-                            )
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(
+                            items = playlists,
+                            key = { it.id },
+                            contentType = { "playlist_picker_row" }
+                        ) { pl ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        val track = com.geofelixprimesolution.eqking.audio.LibraryTrack(
+                                            id = 0L, title = displayTitle, artist = displayArtist,
+                                            albumId = 0L, album = nowPlaying.album,
+                                            durationMs = nowPlaying.durationMs, uri = android.net.Uri.EMPTY
+                                        )
+                                        libraryViewModel.addTrackToPlaylist(pl.id, track)
+                                        showAddToPlaylistDialog = false
+                                    }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = pl.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -303,15 +333,17 @@ fun ExpandedPlayerSheet(
     }
 
     // M3 Effects springs for palette (no overshoot — colour/opacity)
-    val dominantAnim by animateColorAsState(palette.dominant,                       tween(700), label = "dom")
-    val vibrantAnim  by animateColorAsState(palette.vibrant,                        tween(700), label = "vib")
-    val darkAnim     by animateColorAsState(palette.darkVibrant,                    tween(700), label = "dark")
+    val dominantAnim by animateColorAsState(palette.dominant, tween(700), label = "dom")
+    val vibrantAnim  by animateColorAsState(
+        targetValue = palette.vibrant.ensureReadableAccent(isDarkBackground = true),
+        animationSpec = tween(700),
+        label = "vib"
+    )
+    val darkAnim     by animateColorAsState(palette.darkVibrant, tween(700), label = "dark")
     val lightAnim    by animateColorAsState(palette.lightVibrant.copy(alpha = 0.4f), tween(900), label = "light")
 
     var appeared by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appeared = true }
-
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var dismissDragY by remember { mutableFloatStateOf(0f) }
     var isDraggingDismiss by remember { mutableStateOf(false) }
@@ -321,16 +353,29 @@ fun ExpandedPlayerSheet(
         label = "fullPlayerDismissDragY"
     )
 
-    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    val playerBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = playerBackState,
+        isBackEnabled = true,
+        onBackCompleted = onDismiss
+    )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 val dy = animDismissDragYState.value.coerceAtLeast(0f)
+                val backTransition = playerBackState.transitionState
+                val backEvent = (backTransition as? NavigationEventTransitionState.InProgress)?.latestEvent
+                val backProgress = backEvent?.progress ?: 0f
+                val backShiftX = when (backEvent?.swipeEdge) {
+                    NavigationEvent.EDGE_RIGHT -> -backProgress * size.width * 0.06f
+                    else -> backProgress * size.width * 0.06f
+                }
+                translationX = backShiftX
                 translationY = dy
-                alpha = 1f - (dy / 720f).coerceIn(0f, 0.75f)
-                val s = 1f - (dy / 3200f).coerceIn(0f, 0.08f)
+                alpha = (1f - (dy / 720f).coerceIn(0f, 0.75f)) * (1f - backProgress * 0.15f)
+                val s = (1f - (dy / 3200f).coerceIn(0f, 0.08f)) * (1f - backProgress * 0.08f)
                 scaleX = s
                 scaleY = s
             }
@@ -361,40 +406,48 @@ fun ExpandedPlayerSheet(
                     1.00f to Color(0xFF050508)
                 )
             )
-    ) {
-        // Static ambient colour wash (replaces the 3 full-screenBlendMode.Screen radial gradient circles that ran every frame)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val topLeftCenter = Offset(w * 0.25f, h * 0.18f)
+                val topLeftRadius = (w * 0.55f).coerceAtLeast(1f)
+                val topLeftBrush = Brush.radialGradient(
                     colors = listOf(vibrantAnim.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(w * 0.25f, h * 0.18f),
-                    radius = w * 0.55f
-                ),
-                radius = w * 0.55f,
-                center = Offset(w * 0.25f, h * 0.18f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
+                    center = topLeftCenter,
+                    radius = topLeftRadius
+                )
+                val rightCenter = Offset(w * 0.78f, h * 0.35f)
+                val rightRadius = (w * 0.48f).coerceAtLeast(1f)
+                val rightBrush = Brush.radialGradient(
                     colors = listOf(dominantAnim.copy(alpha = 0.12f), Color.Transparent),
-                    center = Offset(w * 0.78f, h * 0.35f),
-                    radius = w * 0.48f
-                ),
-                radius = w * 0.48f,
-                center = Offset(w * 0.78f, h * 0.35f)
-            )
-        }
+                    center = rightCenter,
+                    radius = rightRadius
+                )
+                onDrawBehind {
+                    drawCircle(brush = topLeftBrush, radius = topLeftRadius, center = topLeftCenter)
+                    drawCircle(brush = rightBrush, radius = rightRadius, center = rightCenter)
+                }
+            },
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val useTwoPane = (maxWidth >= 600.dp && maxWidth > maxHeight) || maxHeight < 520.dp
+        val contentMaxWidth = if (useTwoPane) 960.dp else 560.dp
+        val horizontalPad = if (maxWidth < 380.dp) 16.dp else 24.dp
+        val portraitArtExpanded = (maxHeight * 0.30f).coerceIn(140.dp, 256.dp)
+        val portraitArtCompact = (maxHeight * 0.16f).coerceIn(104.dp, 136.dp)
+        val twoPaneArtSize = (maxHeight * 0.54f).coerceIn(136.dp, 220.dp)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = contentMaxWidth)
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = horizontalPad)
                 .padding(bottom = bottomInset),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Box(
                 modifier = Modifier
                     .width(44.dp)
@@ -402,12 +455,15 @@ fun ExpandedPlayerSheet(
                     .background(Color.White.copy(0.32f), RoundedCornerShape(2.dp))
                     .clickable { onDismiss() }
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Top bar with Swipe-down Close button + Source pill + Open Audio button
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = CircleShape, color = Color.White.copy(0.10f), modifier = Modifier.size(40.dp)) {
-                    IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDismiss() }) {
+                Surface(shape = CircleShape, color = Color.White.copy(0.10f), modifier = Modifier.size(48.dp)) {
+                    IconButton(
+                        onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDismiss() },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Close Full Screen Player", tint = Color.White.copy(0.9f), modifier = Modifier.size(24.dp))
                     }
                 }
@@ -428,17 +484,20 @@ fun ExpandedPlayerSheet(
                     }
                 }
                 AnimatedVisibility(visible = appeared, enter = fadeIn(tween(400, 300)) + slideInVertically { -20 }) {
-                    Surface(shape = CircleShape, color = Color.White.copy(0.10f), modifier = Modifier.size(40.dp)) {
-                        IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); audioPickerLauncher.launch(arrayOf("audio/*")) }) {
+                    Surface(shape = CircleShape, color = Color.White.copy(0.10f), modifier = Modifier.size(48.dp)) {
+                        IconButton(
+                            onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
                             Icon(Icons.Rounded.FolderOpen, contentDescription = "Load Local Audio", tint = Color.White.copy(0.9f), modifier = Modifier.size(20.dp))
                         }
                     }
                 }
             }
 
-            if (isLandscape) {
-                // ── Landscape: album art left, controls right ──
-                Spacer(Modifier.height(12.dp))
+            if (useTwoPane) {
+                // ── Wide / Compact-Height Two-Pane: album art left, scrollable controls right ──
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -449,12 +508,13 @@ fun ExpandedPlayerSheet(
                     // Left: Album Art
                     AnimatedVisibility(
                         visible = appeared,
-                        enter = fadeIn(tween(300)) + scaleIn(initialScale = 0.75f, animationSpec = spring(dampingRatio = 0.5f, stiffness = 220f))
+                        enter = fadeIn(tween(220, easing = EqMotion.YtmDecelerateEasing)) +
+                            scaleIn(initialScale = 0.92f, animationSpec = SpringSpatialHero)
                     ) {
                         ShapeMorphAlbumArt(
                             bitmap = nowPlaying.albumArt,
                             isPlaying = nowPlaying.isPlaying,
-                            size = 200.dp,
+                            size = twoPaneArtSize,
                             glowColor = vibrantAnim,
                             shadowColor = palette.darkVibrant,
                             onSwipeNext = {
@@ -471,38 +531,58 @@ fun ExpandedPlayerSheet(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.Start,
                         verticalArrangement = Arrangement.Center
                     ) {
                         AnimatedVisibility(
                             visible = appeared,
-                            enter = fadeIn(tween(400, 300)) + slideInVertically(animationSpec = spring(dampingRatio = 0.55f, stiffness = 400f)) { 40 }
+                            enter = fadeIn(tween(220, 40, easing = EqMotion.YtmDecelerateEasing)) +
+                                slideInVertically(animationSpec = EqMotion.SpatialOffset) { 24 }
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = displayTitle,
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-                                        color = Color.White,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = displayArtist,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = Color.White.copy(0.68f),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
+                                    AnimatedContent(
+                                        targetState = displayTitle to displayArtist,
+                                        transitionSpec = { EqMotion.metadataSlideTransition() },
+                                        label = "landscapeFullTitle"
+                                    ) { (title, artist) ->
+                                        Column {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+                                                color = Color.White,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = artist,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = Color.White.copy(0.68f),
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
-                                IconButton(onClick = { isLiked = !isLiked }, modifier = Modifier.size(40.dp)) {
+                                val likeScaleLState = animateFloatAsState(
+                                    targetValue = if (isLiked) 1.2f else 1f,
+                                    animationSpec = EqMotion.SpatialBouncy,
+                                    label = "likeScaleL"
+                                )
+                                IconButton(onClick = { isLiked = !isLiked }, modifier = Modifier.size(48.dp)) {
                                     Icon(
                                         if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                         contentDescription = "Like",
-                                        tint = if (isLiked) vibrantAnim else Color.White.copy(0.7f)
+                                        tint = if (isLiked) vibrantAnim else Color.White.copy(0.7f),
+                                        modifier = Modifier.graphicsLayer {
+                                            val s = likeScaleLState.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                     )
                                 }
-                                IconButton(onClick = { showAddToPlaylistDialog = true }, modifier = Modifier.size(40.dp)) {
+                                IconButton(onClick = { showAddToPlaylistDialog = true }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Add to Playlist", tint = Color.White.copy(0.7f))
                                 }
                             }
@@ -510,8 +590,8 @@ fun ExpandedPlayerSheet(
                         Spacer(Modifier.height(10.dp))
                         AnimatedVisibility(
                             visible = appeared && nowPlaying.isPlaying,
-                            enter = fadeIn(tween(600, 400)),
-                            exit  = fadeOut(tween(300))
+                            enter = fadeIn(tween(300, 80)),
+                            exit  = fadeOut(tween(200))
                         ) {
                             GradientVisualizerBars(
                                 colorFrom = dominantAnim, colorTo = vibrantAnim,
@@ -522,12 +602,13 @@ fun ExpandedPlayerSheet(
                         Spacer(Modifier.height(12.dp))
                         AnimatedVisibility(
                             visible = appeared,
-                            enter = fadeIn(tween(400, 500)) + slideInVertically(animationSpec = spring(dampingRatio = 0.55f, stiffness = 400f)) { 50 }
+                            enter = fadeIn(tween(240, 80, easing = EqMotion.YtmDecelerateEasing)) +
+                                slideInVertically(animationSpec = EqMotion.SpatialOffset) { 30 }
                         ) {
                             TransportControlsBar(
                                 nowPlaying = nowPlaying,
                                 vibrantColor = vibrantAnim,
-                                onColor = palette.onDominant,
+                                onColor = if (vibrantAnim.luminance() > 0.5f) Color.Black else Color.White,
                                 haptic = haptic,
                                 playerViewModel = playerViewModel
                             )
@@ -537,8 +618,8 @@ fun ExpandedPlayerSheet(
             } else {
                 // ── Portrait: Responsive Full-Screen Player Layout ──
                 val heroArtSize by animateDpAsState(
-                    targetValue = if (showQueue) 132.dp else 256.dp,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = 360f),
+                    targetValue = if (showQueue) portraitArtCompact else portraitArtExpanded,
+                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
                     label = "fullPlayerHeroArtSize"
                 )
 
@@ -551,7 +632,8 @@ fun ExpandedPlayerSheet(
                 // ── HERO: Shape-Morphing Album Art / Vinyl Stage ──
                 AnimatedVisibility(
                     visible = appeared,
-                    enter = fadeIn(tween(300)) + scaleIn(initialScale = 0.75f, animationSpec = spring(dampingRatio = 0.5f, stiffness = 220f))
+                    enter = fadeIn(tween(220, easing = EqMotion.YtmDecelerateEasing)) +
+                        scaleIn(initialScale = 0.92f, animationSpec = SpringSpatialHero)
                 ) {
                     ShapeMorphAlbumArt(
                         bitmap = nowPlaying.albumArt,
@@ -581,12 +663,13 @@ fun ExpandedPlayerSheet(
                 var isDraggingFullTitle by remember { mutableStateOf(false) }
                 val animTitleSwipeXState = animateFloatAsState(
                     targetValue = titleSwipeX,
-                    animationSpec = if (isDraggingFullTitle) snap() else spring(dampingRatio = 0.78f, stiffness = 750f),
+                    animationSpec = if (isDraggingFullTitle) snap() else EqMotion.SpatialStandard,
                     label = "fullTitleSwipeX"
                 )
                 AnimatedVisibility(
                     visible = appeared,
-                    enter = fadeIn(tween(400, 300)) + slideInVertically(animationSpec = spring(dampingRatio = 0.55f, stiffness = 400f)) { 40 }
+                    enter = fadeIn(tween(220, 40, easing = EqMotion.YtmDecelerateEasing)) +
+                        slideInVertically(animationSpec = EqMotion.SpatialOffset) { 24 }
                 ) {
                     Row(
                         modifier = Modifier
@@ -619,51 +702,68 @@ fun ExpandedPlayerSheet(
                             },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val likeScalePState = animateFloatAsState(
+                            targetValue = if (isLiked) 1.22f else 1f,
+                            animationSpec = EqMotion.SpatialBouncy,
+                            label = "likeScaleP"
+                        )
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 isLiked = !isLiked
                             },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = "Like Track",
-                                tint = if (isLiked) vibrantAnim else Color.White.copy(0.65f)
+                                tint = if (isLiked) vibrantAnim else Color.White.copy(0.65f),
+                                modifier = Modifier.graphicsLayer {
+                                    val s = likeScalePState.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
                             )
                         }
 
-                        Column(
+                        AnimatedContent(
+                            targetState = displayTitle to displayArtist,
+                            transitionSpec = { EqMotion.metadataSlideTransition() },
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = (-0.5).sp
-                                ),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = displayArtist,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = Color.White.copy(0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            label = "portraitFullTitle"
+                        ) { (title, artist) ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.5).sp
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = artist,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White.copy(0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
 
                         IconButton(
                             onClick = { showAddToPlaylistDialog = true },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.QueueMusic,
@@ -706,7 +806,7 @@ fun ExpandedPlayerSheet(
                     TransportControlsBar(
                         nowPlaying = nowPlaying,
                         vibrantColor = vibrantAnim,
-                        onColor = palette.onDominant,
+                        onColor = if (vibrantAnim.luminance() > 0.5f) Color.Black else Color.White,
                         haptic = haptic,
                         playerViewModel = playerViewModel
                     )
@@ -719,6 +819,7 @@ fun ExpandedPlayerSheet(
                     shape = RoundedCornerShape(50.dp),
                     color = Color.White.copy(alpha = 0.08f),
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -726,7 +827,7 @@ fun ExpandedPlayerSheet(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -740,14 +841,23 @@ fun ExpandedPlayerSheet(
                             text = if (showQueue) "Hide Up Next Queue" else "Up Next Queue (${effectivePlaylist.size})",
                             color = Color.White.copy(0.85f),
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(6.dp))
+                        val queueChevronRotState = animateFloatAsState(
+                            targetValue = if (showQueue) 180f else 0f,
+                            animationSpec = EqMotion.SpatialFast,
+                            label = "queueChevronRot"
+                        )
                         Icon(
-                            imageVector = if (showQueue) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
                             contentDescription = null,
                             tint = Color.White.copy(0.7f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = queueChevronRotState.value }
                         )
                     }
                 }
@@ -864,29 +974,39 @@ fun TransportControlsBar(
         ) {
             // Shuffle
             val shuffleActive = nowPlaying.isShuffleEnabled
-            val shuffleScale by animateFloatAsState(if (shuffleActive) 1.15f else 1f, SpringSpatialFast, label = "shuf")
+            val shuffleScaleState = animateFloatAsState(if (shuffleActive) 1.15f else 1f, SpringSpatialFast, label = "shuf")
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     playerViewModel.toggleShuffle()
                 },
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     Icons.Rounded.Shuffle,
                     contentDescription = "Shuffle",
                     tint = if (shuffleActive) vibrantColor else Color.White.copy(0.55f),
-                    modifier = Modifier.size(22.dp).scale(shuffleScale)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            val s = shuffleScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 )
             }
             // Previous
             val prevInteraction = remember { MutableInteractionSource() }
             val prevPressed by prevInteraction.collectIsPressedAsState()
-            val prevScale by animateFloatAsState(if (prevPressed) 0.82f else if (prevEnabled) 1f else 0.7f, SpringSpatialFast, label = "prev")
+            val prevScaleState = animateFloatAsState(if (prevPressed) 0.82f else if (prevEnabled) 1f else 0.7f, SpringSpatialFast, label = "prev")
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .scale(prevScale)
+                    .graphicsLayer {
+                        val s = prevScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .clickable(interactionSource = prevInteraction, indication = null, enabled = prevEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -912,11 +1032,15 @@ fun TransportControlsBar(
             // Next
             val nextInteraction = remember { MutableInteractionSource() }
             val nextPressed by nextInteraction.collectIsPressedAsState()
-            val nextScale by animateFloatAsState(if (nextPressed) 0.82f else if (nextEnabled) 1f else 0.7f, SpringSpatialFast, label = "next")
+            val nextScaleState = animateFloatAsState(if (nextPressed) 0.82f else if (nextEnabled) 1f else 0.7f, SpringSpatialFast, label = "next")
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .scale(nextScale)
+                    .graphicsLayer {
+                        val s = nextScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clip(CircleShape)
                     .clickable(interactionSource = nextInteraction, indication = null, enabled = nextEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -934,19 +1058,25 @@ fun TransportControlsBar(
             // Repeat
             val repeatActive = nowPlaying.repeatMode != 0
             val repeatOne    = nowPlaying.repeatMode == 1
-            val repeatScale by animateFloatAsState(if (repeatActive) 1.15f else 1f, SpringSpatialFast, label = "rep")
+            val repeatScaleState = animateFloatAsState(if (repeatActive) 1.15f else 1f, SpringSpatialFast, label = "rep")
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     playerViewModel.toggleRepeat()
                 },
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     if (repeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     contentDescription = "Repeat",
                     tint = if (repeatActive) vibrantColor else Color.White.copy(0.55f),
-                    modifier = Modifier.size(22.dp).scale(repeatScale)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            val s = repeatScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 )
             }
         }
@@ -969,8 +1099,8 @@ fun HeroPlayPauseFab(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(if (isPressed) 0.86f else 1f, SpringSpatialHero, label = "heroScale")
-    val innerGlowAlpha by animateFloatAsState(if (isPlaying) 0.36f else 0.14f, tween(350), label = "ig")
-    val outerGlowAlpha by animateFloatAsState(if (isPlaying) 0.14f else 0.04f, tween(400), label = "og")
+    val innerGlowAlphaState = animateFloatAsState(if (isPlaying) 0.36f else 0.14f, tween(350), label = "ig")
+    val outerGlowAlphaState = animateFloatAsState(if (isPlaying) 0.14f else 0.04f, tween(400), label = "og")
 
     Box(
         modifier = Modifier
@@ -980,8 +1110,8 @@ fun HeroPlayPauseFab(
                 scaleY = scaleState.value
             }
             .drawBehind {
-                drawCircle(vibrantColor.copy(alpha = outerGlowAlpha), radius = size.minDimension / 2f + 12.dp.toPx())
-                drawCircle(vibrantColor.copy(alpha = innerGlowAlpha), radius = size.minDimension / 2f + 5.dp.toPx())
+                drawCircle(vibrantColor.copy(alpha = outerGlowAlphaState.value), radius = size.minDimension / 2f + 12.dp.toPx())
+                drawCircle(vibrantColor.copy(alpha = innerGlowAlphaState.value), radius = size.minDimension / 2f + 5.dp.toPx())
             }
             .background(Brush.radialGradient(0f to vibrantColor, 0.7f to vibrantColor, 1f to vibrantColor.copy(0.78f)), CircleShape)
             .clip(CircleShape)
@@ -991,12 +1121,18 @@ fun HeroPlayPauseFab(
             },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = if (isPlaying) "Pause" else "Play",
-            tint = onColor,
-            modifier = Modifier.size(38.dp)
-        )
+        AnimatedContent(
+            targetState = isPlaying,
+            transitionSpec = { EqMotion.iconMorphTransition() },
+            label = "heroFabPlayPauseMorph"
+        ) { playing ->
+            Icon(
+                if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (playing) "Pause" else "Play",
+                tint = onColor,
+                modifier = Modifier.size(38.dp)
+            )
+        }
     }
 }
 
@@ -1026,7 +1162,7 @@ fun ShapeMorphAlbumArt(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 360f),
         label = "albumScale"
     )
-    val activeGlowAlpha by animateFloatAsState(if (isPlaying) 0.24f else 0.10f, tween(400), label = "activeGlow")
+    val activeGlowAlphaState = animateFloatAsState(if (isPlaying) 0.24f else 0.10f, tween(400), label = "activeGlow")
     val artShape = remember { RoundedCornerShape(32.dp) }
 
     Box(
@@ -1060,8 +1196,9 @@ fun ShapeMorphAlbumArt(
                 }
             }
             .drawBehind {
-                drawCircle(glowColor.copy(alpha = activeGlowAlpha * 0.55f), radius = size.toPx() / 2f + 18.dp.toPx())
-                drawCircle(glowColor.copy(alpha = activeGlowAlpha * 0.22f), radius = size.toPx() / 2f + 36.dp.toPx())
+                val glow = activeGlowAlphaState.value
+                drawCircle(glowColor.copy(alpha = glow * 0.55f), radius = size.toPx() / 2f + 18.dp.toPx())
+                drawCircle(glowColor.copy(alpha = glow * 0.22f), radius = size.toPx() / 2f + 36.dp.toPx())
             }
             .shadow(elevation = 24.dp, shape = artShape, spotColor = shadowColor, ambientColor = shadowColor)
             .clip(artShape)
@@ -1105,17 +1242,20 @@ fun ShapeMorphAlbumArt(
 @Composable
 fun AnimatedAmbientOrbs(color1: Color, color2: Color, color3: Color, modifier: Modifier = Modifier) {
     val inf = rememberInfiniteTransition(label = "orbs")
-    val o1x by inf.animateFloat(0.1f, 0.4f, infiniteRepeatable(tween(7000,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o1x")
-    val o1y by inf.animateFloat(0.0f, 0.3f, infiniteRepeatable(tween(9000,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o1y")
-    val o2x by inf.animateFloat(0.6f, 0.9f, infiniteRepeatable(tween(8500, 1200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o2x")
-    val o2y by inf.animateFloat(0.1f, 0.5f, infiniteRepeatable(tween(6500,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o2y")
-    val o3x by inf.animateFloat(0.3f, 0.7f, infiniteRepeatable(tween(11000, 600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o3x")
-    val o3y by inf.animateFloat(0.4f, 0.8f, infiniteRepeatable(tween(8000,  300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o3y")
+    val o1xState = inf.animateFloat(0.1f, 0.4f, infiniteRepeatable(tween(7000,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o1x")
+    val o1yState = inf.animateFloat(0.0f, 0.3f, infiniteRepeatable(tween(9000,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o1y")
+    val o2xState = inf.animateFloat(0.6f, 0.9f, infiniteRepeatable(tween(8500, 1200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o2x")
+    val o2yState = inf.animateFloat(0.1f, 0.5f, infiniteRepeatable(tween(6500,    easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o2y")
+    val o3xState = inf.animateFloat(0.3f, 0.7f, infiniteRepeatable(tween(11000, 600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o3x")
+    val o3yState = inf.animateFloat(0.4f, 0.8f, infiniteRepeatable(tween(8000,  300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "o3y")
     Canvas(modifier = modifier) {
-        val w = size.width; val h = size.height; val r = w * 0.45f
-        drawCircle(Brush.radialGradient(listOf(color1.copy(0.18f), Color.Transparent), Offset(w * o1x, h * o1y), r),         r,           Offset(w * o1x, h * o1y), blendMode = BlendMode.Screen)
-        drawCircle(Brush.radialGradient(listOf(color2.copy(0.14f), Color.Transparent), Offset(w * o2x, h * o2y), r * 0.8f), r * 0.8f,   Offset(w * o2x, h * o2y), blendMode = BlendMode.Screen)
-        drawCircle(Brush.radialGradient(listOf(color3.copy(0.10f), Color.Transparent), Offset(w * o3x, h * o3y), r * 0.6f), r * 0.6f,   Offset(w * o3x, h * o3y), blendMode = BlendMode.Screen)
+        val w = size.width; val h = size.height; val r = (w * 0.45f).coerceAtLeast(1f)
+        val c1 = Offset(w * o1xState.value, h * o1yState.value)
+        val c2 = Offset(w * o2xState.value, h * o2yState.value)
+        val c3 = Offset(w * o3xState.value, h * o3yState.value)
+        drawCircle(Brush.radialGradient(listOf(color1.copy(0.18f), Color.Transparent), c1, r),         r,         c1, blendMode = BlendMode.Screen)
+        drawCircle(Brush.radialGradient(listOf(color2.copy(0.14f), Color.Transparent), c2, r * 0.8f),  r * 0.8f,  c2, blendMode = BlendMode.Screen)
+        drawCircle(Brush.radialGradient(listOf(color3.copy(0.10f), Color.Transparent), c3, r * 0.6f),  r * 0.6f,  c3, blendMode = BlendMode.Screen)
     }
 }
 
@@ -1373,12 +1513,12 @@ fun SourceBadge(name: String, accentColor: Color) {
 @Composable
 fun PermissionCard(onGrantClick: () -> Unit) {
     val inf = rememberInfiniteTransition(label = "permPulse")
-    val glowAlpha by inf.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow")
+    val glowAlphaState = inf.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow")
     Card(
         shape = RoundedCornerShape(32.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(0.7f)),
         modifier = Modifier.fillMaxWidth().drawBehind {
-            drawRoundRect(Color(0xFF006C5B).copy(glowAlpha), cornerRadius = CornerRadius(32.dp.toPx()), size = Size(size.width + 8.dp.toPx(), size.height + 8.dp.toPx()), topLeft = Offset(-4.dp.toPx(), -4.dp.toPx()))
+            drawRoundRect(Color(0xFF006C5B).copy(glowAlphaState.value), cornerRadius = CornerRadius(32.dp.toPx()), size = Size(size.width + 8.dp.toPx(), size.height + 8.dp.toPx()), topLeft = Offset(-4.dp.toPx(), -4.dp.toPx()))
         }
     ) {
         Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1388,11 +1528,11 @@ fun PermissionCard(onGrantClick: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Text("Control Your Music", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Control Your Music", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onTertiaryContainer, textAlign = TextAlign.Center)
             Spacer(Modifier.height(6.dp))
-            Text("Grant notification access to control Spotify, YouTube Music, Deezer and more \u2014 right from Eqking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer.copy(0.65f), modifier = Modifier.padding(horizontal = 12.dp))
+            Text("Grant notification access to control Spotify, YouTube Music, Deezer and more \u2014 right from Eqking.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer.copy(0.65f), textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 12.dp))
             Spacer(Modifier.height(18.dp))
-            Button(onClick = onGrantClick, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary), modifier = Modifier.height(48.dp)) {
+            Button(onClick = onGrantClick, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary), modifier = Modifier.heightIn(min = 48.dp)) {
                 Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Grant Access", style = MaterialTheme.typography.labelLarge)
@@ -1405,30 +1545,42 @@ fun PermissionCard(onGrantClick: () -> Unit) {
 // IDLE CARD — Ambient state when no music is active
 // ═══════════════════════════════════════════════════════════════
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IdlePlayerCard() {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val inf = rememberInfiniteTransition(label = "idlePulse")
-    val noteAlpha by inf.animateFloat(0.2f, 0.5f, infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idleNote")
+    val noteAlphaState = inf.animateFloat(0.2f, 0.5f, infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "idleNote")
     val audioPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) com.geofelixprimesolution.eqking.audio.LocalMediaController.playUris(context, uris)
     }
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(0.35f)), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(noteAlpha), modifier = Modifier.size(22.dp))
+                Icon(
+                    Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer { alpha = noteAlphaState.value }
+                )
                 Spacer(Modifier.width(12.dp))
-                Text("Play music from any app to control it here", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.45f))
+                Text("Play music from any app to control it here", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.65f))
             }
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 QuickLaunchButton("Apple Music", "com.apple.android.music", context, haptic)
                 QuickLaunchButton("Spotify", "com.spotify.music", context, haptic)
                 QuickLaunchButton("YT Music", "com.google.android.apps.youtube.music", context, haptic)
             }
             Spacer(Modifier.height(16.dp))
-            Button(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); audioPickerLauncher.launch(arrayOf("audio/*")) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(50.dp)) {
+            Button(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); audioPickerLauncher.launch(arrayOf("audio/*")) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Icon(Icons.Rounded.LibraryMusic, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Play Local Audio Files", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
@@ -1443,19 +1595,22 @@ fun QuickLaunchButton(text: String, packageName: String, context: android.conten
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(0.3f)),
-        modifier = Modifier.clickable {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-            if (intent != null) { context.startActivity(intent) } else {
-                try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, "market://details?id=$packageName".toUri())) }
-                catch (_: android.content.ActivityNotFoundException) { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$packageName".toUri())) }
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+                if (intent != null) { context.startActivity(intent) } else {
+                    try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, "market://details?id=$packageName".toUri())) }
+                    catch (_: android.content.ActivityNotFoundException) { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, "https://play.google.com/store/apps/details?id=$packageName".toUri())) }
+                }
             }
-        }
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1516,7 +1671,7 @@ fun IsolatedExpandedProgressBlock(
                     .clip(RoundedCornerShape(2.dp))
                     .background(vibrantColor)
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1526,13 +1681,21 @@ fun IsolatedExpandedProgressBlock(
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFF0033)))
                     Text("LIVE BROADCAST", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White.copy(0.85f))
                 }
-                Text(
-                    text = "STOP STREAM",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = vibrantColor,
-                    modifier = Modifier.clickable { com.geofelixprimesolution.eqking.audio.LocalMediaController.stopRadioStream() }
-                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { com.geofelixprimesolution.eqking.audio.LocalMediaController.stopRadioStream() }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "STOP STREAM",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = vibrantColor
+                    )
+                }
             }
         }
     } else if (nowPlaying.durationMs > 0) {

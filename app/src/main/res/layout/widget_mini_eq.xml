@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -22,7 +23,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="EQ"
+            android:text="@string/widget_eq_short"
             android:textColor="#FFFFFFFF"
             android:textSize="13sp"
             android:fontFamily="sans-serif-black" />
@@ -31,9 +32,9 @@
             android:id="@+id/tv_mini_preset"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Flat"
+            android:text="@string/widget_preset_flat"
             android:textColor="#80FFFFFF"
-            android:textSize="9sp"
+            android:textSize="11sp"
             android:layout_marginTop="1dp" />
     </LinearLayout>
 
@@ -44,7 +45,7 @@
         android:layout_height="match_parent"
         android:layout_weight="1"
         android:scaleType="fitXY"
-        android:contentDescription="EQ Waveform" />
+        android:contentDescription="@string/widget_eq_waveform_desc" />
 
     <!-- Open App Button -->
     <ImageButton
@@ -53,8 +54,9 @@
         android:layout_height="32dp"
         android:src="@drawable/ic_widget_equalizer"
         android:tint="#FFFF7011"
+        tools:ignore="UseAppTint"
         android:background="@android:color/transparent"
-        android:contentDescription="Open Eqking"
+        android:contentDescription="@string/widget_open_app_desc"
         android:layout_marginStart="8dp" />
 
 </LinearLayout>

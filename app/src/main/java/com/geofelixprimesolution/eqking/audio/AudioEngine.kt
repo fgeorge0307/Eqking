@@ -34,7 +34,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     private val activeSessions = ConcurrentHashMap<Int, EffectChain>()
 
     // Current State Cache (So when a new session opens, we instantly apply these)
-    private var currentBands = FloatArray(bandCount) { 0f }
+    private var currentBands = FloatArray(bandCount)
     // Tracks whether currentBands has ever been pushed so the first apply is never skipped
     private val bandInitialized = BooleanArray(bandCount)
     // Cached legacy-EQ hardware band count per session (avoids a JNI query per drag frame)
@@ -116,7 +116,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         // attaches without throwing but no audio is processed. Skip DP on Pixel and go
         // straight to the legacy Equalizer path which the HAL correctly honours.
         var dynamicsSuccess = false
-        if (!isPixelDevice) {
+        if (!isPixelDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 val eq = DynamicsProcessing.Eq(true, true, bandCount)
                 for (i in 0 until bandCount) {
@@ -172,14 +172,17 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
             Log.e("Eqking", "Failed to bind BassBoost to session $sessionId", e)
         }
 
-        // 6. Reverberation
-        try {
-            chain.reverb = PresetReverb(effectPriority, sessionId).apply {
-                enabled = isGlobalEqEnabled && currentReverbEnabled
-                preset = currentReverbPreset
+        // 6. Reverberation (PresetReverb is an Android auxiliary effect: AudioFlinger only
+        // permits creating it on global output mix session 0, returning Error -3 on app sessions.)
+        if (sessionId == 0) {
+            try {
+                chain.reverb = PresetReverb(effectPriority, 0).apply {
+                    enabled = isGlobalEqEnabled && currentReverbEnabled
+                    preset = currentReverbPreset
+                }
+            } catch (e: Exception) {
+                Log.w("Eqking", "PresetReverb unavailable on session 0: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.e("Eqking", "Failed to bind PresetReverb to session $sessionId", e)
         }
 
         activeSessions[sessionId] = chain
@@ -205,13 +208,15 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         currentBands[bandIndex] = gainDb
 
         activeSessions.values.forEach { chain ->
-            chain.dynamicsProcessing?.let { dsp ->
-                try {
-                    dsp.setPreEqBandAllChannelsTo(
-                        bandIndex, 
-                        DynamicsProcessing.EqBand(true, bandFrequencies[bandIndex], gainDb)
-                    )
-                } catch (e: Exception) { Log.e("Eqking", "DSP update failed", e) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                chain.dynamicsProcessing?.let { dsp ->
+                    try {
+                        dsp.setPreEqBandAllChannelsTo(
+                            bandIndex,
+                            DynamicsProcessing.EqBand(true, bandFrequencies[bandIndex], gainDb)
+                        )
+                    } catch (e: Exception) { Log.e("Eqking", "DSP update failed", e) }
+                }
             }
 
             chain.legacyEqualizer?.let { eq ->
@@ -245,7 +250,9 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     }
 
     override fun isSpatializerEnabled(): Boolean {
-        if (audioManager.spatializer.isEnabled) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 && audioManager.spatializer.isEnabled) {
+            return true
+        }
         return currentSpatialEnabled
     }
 
@@ -317,6 +324,7 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
     }
 
     private fun updateDynamicsLimiters() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
         activeSessions.values.forEach { chain ->
             chain.dynamicsProcessing?.let { dsp ->
@@ -341,13 +349,15 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         // Apply bands directly to THIS chain only — not all sessions
         for (i in 0 until bandCount) {
             val gainDb = currentBands[i]
-            chain.dynamicsProcessing?.let { dsp ->
-                try {
-                    dsp.setPreEqBandAllChannelsTo(
-                        i,
-                        DynamicsProcessing.EqBand(true, bandFrequencies[i], gainDb)
-                    )
-                } catch (e: Exception) { Log.e("Eqking", "DSP init-apply failed", e) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                chain.dynamicsProcessing?.let { dsp ->
+                    try {
+                        dsp.setPreEqBandAllChannelsTo(
+                            i,
+                            DynamicsProcessing.EqBand(true, bandFrequencies[i], gainDb)
+                        )
+                    } catch (e: Exception) { Log.e("Eqking", "DSP init-apply failed", e) }
+                }
             }
             chain.legacyEqualizer?.let { eq ->
                 try {
@@ -362,18 +372,20 @@ class AudioEngine(private val context: Context) : IAudioEffectsProvider {
         }
         
         // Apply Limiter and Balance to THIS chain
-        chain.dynamicsProcessing?.let { dsp ->
-            try {
-                val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
-                val leftLimiter = DynamicsProcessing.Limiter(
-                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
-                )
-                val rightLimiter = DynamicsProcessing.Limiter(
-                    currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
-                )
-                dsp.setLimiterByChannelIndex(0, leftLimiter)
-                dsp.setLimiterByChannelIndex(1, rightLimiter)
-            } catch (e: Exception) { Log.e("Eqking", "DSP limiter init failed", e) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            chain.dynamicsProcessing?.let { dsp ->
+                try {
+                    val (leftGain, rightGain) = getLeftRightPostGain(currentChannelBalance)
+                    val leftLimiter = DynamicsProcessing.Limiter(
+                        currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, leftGain
+                    )
+                    val rightLimiter = DynamicsProcessing.Limiter(
+                        currentLimiterEnabled, currentLimiterEnabled, 0, 1f, 60f, 10f, currentLimiterThresholdDb, rightGain
+                    )
+                    dsp.setLimiterByChannelIndex(0, leftLimiter)
+                    dsp.setLimiterByChannelIndex(1, rightLimiter)
+                } catch (e: Exception) { Log.e("Eqking", "DSP limiter init failed", e) }
+            }
         }
 
         val targetGainMb = if (currentGainDb > 0) (currentGainDb * 100).roundToInt() else 0

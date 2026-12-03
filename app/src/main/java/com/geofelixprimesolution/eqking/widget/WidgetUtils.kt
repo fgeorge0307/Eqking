@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
 
 /**
  * Shared utility for drawing EQ waveforms into a Bitmap for use in RemoteViews widgets.
@@ -12,7 +14,7 @@ import android.graphics.Path
 object WidgetUtils {
 
     /** Orange accent color matching the app theme (#FF7011) */
-    val ACCENT_COLOR = Color.parseColor("#FFFF7011")
+    val ACCENT_COLOR = "#FFFF7011".toColorInt()
 
     /**
      * Renders an 8-band EQ waveform into a Bitmap.
@@ -27,7 +29,7 @@ object WidgetUtils {
         height: Int,
         accentColor: Int = ACCENT_COLOR
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(width, height)
         val canvas = Canvas(bitmap)
 
         val paddingH = width * 0.04f
@@ -104,7 +106,7 @@ object WidgetUtils {
 
         // Control dot per band
         val dotOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#14131A")
+            color = "#14131A".toColorInt()
             style = Paint.Style.FILL
         }
         val dotInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

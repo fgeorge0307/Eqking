@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.core.net.toUri
 
 import androidx.compose.runtime.Immutable
 
@@ -63,9 +64,9 @@ class LocalMusicRepository(private val context: Context) {
         return tracks
     }
 
-    fun getAlbums(): List<LibraryAlbum> {
-        val tracks = getTracks()
-        val sArtworkUri = Uri.parse("content://media/external/audio/albumart")
+    fun getAlbums(preloadedTracks: List<LibraryTrack>? = null): List<LibraryAlbum> {
+        val tracks = preloadedTracks ?: getTracks()
+        val sArtworkUri = "content://media/external/audio/albumart".toUri()
         return tracks.groupBy { it.albumId }.map { (albumId, group) ->
             LibraryAlbum(
                 id = albumId,
@@ -77,8 +78,8 @@ class LocalMusicRepository(private val context: Context) {
         }.sortedBy { it.album }
     }
 
-    fun getArtists(): List<LibraryArtist> {
-        val tracks = getTracks()
+    fun getArtists(preloadedTracks: List<LibraryTrack>? = null): List<LibraryArtist> {
+        val tracks = preloadedTracks ?: getTracks()
         return tracks.groupBy { it.artist }.map { (artistName, group) ->
             LibraryArtist(
                 id = artistName.hashCode().toLong(),

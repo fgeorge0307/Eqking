@@ -1,82 +1,174 @@
 package com.geofelixprimesolution.eqking.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.widget.RemoteViews
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.ColorFilter
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.background
+import androidx.glance.currentState
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Column
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.size
+import androidx.glance.state.GlanceStateDefinition
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import com.geofelixprimesolution.eqking.R
 import com.geofelixprimesolution.eqking.audio.EqRepository
-import android.graphics.Color
 
-class PowerToggleWidget : AppWidgetProvider() {
+/**
+ * Jetpack Glance receiver preserving the original [PowerToggleWidget] component name
+ * so existing pinned widgets seamlessly upgrade to Material You Glance UI.
+ */
+class PowerToggleWidget : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = PowerToggleGlanceWidget()
 
     companion object {
-        const val ACTION_TOGGLE_POWER = "com.geofelixprimesolution.eqking.widget.ACTION_TOGGLE_POWER"
-
-        fun updateWidget(
-            context: Context,
-            appWidgetManager: AppWidgetManager,
-            widgetId: Int
-        ) {
-            EqRepository.init(context)
-            val isGlobalEqEnabled = EqRepository.isGlobalEqEnabled.value
-            val views = RemoteViews(context.packageName, R.layout.widget_power_toggle)
-
-            if (isGlobalEqEnabled) {
-                views.setTextViewText(R.id.tv_power_status, "EQ ON")
-                views.setTextColor(R.id.tv_power_status, Color.parseColor("#4CAF50"))
-                views.setInt(R.id.iv_power_icon, "setColorFilter", Color.parseColor("#4CAF50"))
-            } else {
-                views.setTextViewText(R.id.tv_power_status, "EQ OFF")
-                views.setTextColor(R.id.tv_power_status, Color.parseColor("#F44336"))
-                views.setInt(R.id.iv_power_icon, "setColorFilter", Color.parseColor("#F44336"))
-            }
-
-            // Click pending intent
-            val intent = Intent(context, PowerToggleWidget::class.java).apply {
-                action = ACTION_TOGGLE_POWER
-            }
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                widgetId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
-
-            appWidgetManager.updateAppWidget(widgetId, views)
+        suspend fun notifyAll(context: Context) {
+            PowerToggleGlanceWidget.pushUpdate(context)
         }
+    }
+}
 
-        fun notifyAll(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, PowerToggleWidget::class.java))
-            if (ids.isNotEmpty()) {
-                for (id in ids) updateWidget(context, manager, id)
+class PowerToggleGlanceWidget : GlanceAppWidget() {
+
+    override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
+    override val sizeMode: SizeMode = SizeMode.Single
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        EqRepository.init(context)
+        val fallbackEnabled = EqRepository.isGlobalEqEnabled.value
+        val fallbackPreset = EqRepository.activePresetName.value
+
+        provideContent {
+            val prefs = currentState<Preferences>()
+            val isEnabled = prefs[KEY_EQ_ENABLED] ?: fallbackEnabled
+            val presetName = prefs[KEY_PRESET_NAME] ?: fallbackPreset
+
+            GlanceTheme {
+                val accentColor = if (isEnabled) Color(0xFF4CAF50) else Color(0xFFF44336)
+                val bgColor = if (isEnabled) {
+                    GlanceTheme.colors.primaryContainer
+                } else {
+                    GlanceTheme.colors.surfaceVariant
+                }
+                val contentColor = if (isEnabled) {
+                    GlanceTheme.colors.onPrimaryContainer
+                } else {
+                    GlanceTheme.colors.onSurfaceVariant
+                }
+
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxSize()
+                        .cornerRadius(20.dp)
+                        .background(bgColor)
+                        .clickable(actionRunCallback<ToggleEqPowerAction>())
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_widget_power),
+                        contentDescription = context.getString(R.string.widget_power_toggle_desc),
+                        colorFilter = ColorFilter.tint(ColorProvider(accentColor)),
+                        modifier = GlanceModifier.size(32.dp)
+                    )
+                    Spacer(modifier = GlanceModifier.height(6.dp))
+                    Text(
+                        text = if (isEnabled) "EQ ON" else "EQ OFF",
+                        style = TextStyle(
+                            color = ColorProvider(accentColor),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = presetName,
+                        style = TextStyle(
+                            color = contentColor,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
 
-    override fun onUpdate(
+    override fun onCompositionError(
         context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
+        glanceId: GlanceId,
+        appWidgetId: Int,
+        throwable: Throwable
     ) {
-        for (id in appWidgetIds) {
-            updateWidget(context, appWidgetManager, id)
+        val fallback = RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
+            setTextViewText(android.R.id.text1, "Eqking EQ")
         }
+        AppWidgetManager.getInstance(context).updateAppWidget(appWidgetId, fallback)
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_TOGGLE_POWER) {
+    companion object {
+        val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val KEY_PRESET_NAME = stringPreferencesKey("eq_preset_name")
+
+        suspend fun pushUpdate(context: Context) {
             EqRepository.init(context)
-            val currentState = EqRepository.isGlobalEqEnabled.value
-            EqRepository.setGlobalEqEnabled(!currentState)
-            // Immediately notify all widgets to reflect the new state visually
-            notifyAll(context)
+            val widget = PowerToggleGlanceWidget()
+            val manager = GlanceAppWidgetManager(context)
+            val glanceIds = manager.getGlanceIds(PowerToggleGlanceWidget::class.java)
+            if (glanceIds.isEmpty()) return
+            val enabled = EqRepository.isGlobalEqEnabled.value
+            val preset = EqRepository.activePresetName.value
+            for (glanceId in glanceIds) {
+                updateAppWidgetState(context, glanceId) { prefs ->
+                    prefs[KEY_EQ_ENABLED] = enabled
+                    prefs[KEY_PRESET_NAME] = preset
+                }
+                widget.update(context, glanceId)
+            }
         }
+    }
+}
+
+/** Zero-argument Glance ActionCallback toggling global EQ power without exported broadcast actions. */
+class ToggleEqPowerAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        EqRepository.init(context)
+        EqRepository.setGlobalEqEnabled(!EqRepository.isGlobalEqEnabled.value)
+        WidgetUpdateManager.pushEqUpdate(context)
     }
 }

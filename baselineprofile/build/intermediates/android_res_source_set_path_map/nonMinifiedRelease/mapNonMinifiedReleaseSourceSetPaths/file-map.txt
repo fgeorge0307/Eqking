@@ -1,0 +1,8 @@
+com.geofelixprimesolution.eqking.baselineprofile-pngs-0 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/build/generated/res/pngs/nonMinifiedRelease
+com.geofelixprimesolution.eqking.baselineprofile-updated_navigation_xml-1 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/build/generated/updated_navigation_xml/nonMinifiedRelease
+com.geofelixprimesolution.eqking.baselineprofile-packageNonMinifiedReleaseResources-2 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/build/intermediates/incremental/nonMinifiedRelease/packageNonMinifiedReleaseResources/merged.dir
+com.geofelixprimesolution.eqking.baselineprofile-packageNonMinifiedReleaseResources-3 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/build/intermediates/incremental/nonMinifiedRelease/packageNonMinifiedReleaseResources/stripped.dir
+com.geofelixprimesolution.eqking.baselineprofile-nonMinifiedRelease-4 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/build/intermediates/merged_res/nonMinifiedRelease/mergeNonMinifiedReleaseResources
+com.geofelixprimesolution.eqking.baselineprofile-main-5 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/src/main/res
+com.geofelixprimesolution.eqking.baselineprofile-nonMinifiedRelease-6 /Users/georgefelix/AndroidStudioProjects/Eqking/baselineprofile/src/nonMinifiedRelease/res
+gradleHome-0 /Users/georgefelix/.gradle

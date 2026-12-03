@@ -3,6 +3,7 @@ package com.geofelixprimesolution.eqking
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,12 +15,14 @@ import com.geofelixprimesolution.eqking.audio.EqRepository
 import androidx.core.content.ContextCompat
 import com.geofelixprimesolution.eqking.audio.EqService
 import androidx.lifecycle.lifecycleScope
-import com.geofelixprimesolution.eqking.streaming.DeezerManager
 import com.geofelixprimesolution.eqking.streaming.SpotifyManager
 import com.geofelixprimesolution.eqking.streaming.SpotifyRepository
 import com.geofelixprimesolution.eqking.streaming.StreamingAuthState
 import com.geofelixprimesolution.eqking.streaming.TidalManager
+import com.geofelixprimesolution.eqking.streaming.TidalRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.geofelixprimesolution.eqking.ui.theme.EqkingTheme
 import com.geofelixprimesolution.eqking.ui.theme.HighRefreshRateManager
 import com.geofelixprimesolution.eqking.ui.theme.LocalRefreshRateInfo
@@ -54,10 +57,14 @@ class MainActivity : ComponentActivity() {
             onStateChanged = { info -> refreshRateInfoState.value = info }
         )
 
-        val permissionsToRequest = listOf(
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.POST_NOTIFICATIONS
-        )
+        val permissionsToRequest = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
 
         val ungrantedPermissions = permissionsToRequest.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -86,6 +93,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Sync TIDAL SDK login state off the main thread (TidalAuth touches encrypted Keystore prefs)
+        lifecycleScope.launch {
+            val isLoggedIn = withContext(Dispatchers.IO) {
+                TidalManager.isConfigured() && TidalManager.isUserLoggedIn(this@MainActivity)
+            }
+            if (isLoggedIn) {
+                StreamingAuthState.setTidalConnected(this@MainActivity, true)
+                TidalRepository.loadLibrary(this@MainActivity)
+            } else if (StreamingAuthState.isTidalConnected.value) {
+                // Clear stale legacy connected flag left before real OAuth 2.1 SDK integration
+                StreamingAuthState.setTidalConnected(this@MainActivity, false)
+            }
+        }
+
         setContent {
             val themePreference by EqRepository.themePreference.collectAsState()
             val refreshRatePreference by EqRepository.refreshRatePreference.collectAsState()
@@ -106,17 +127,25 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalRefreshRateInfo provides refreshRateInfoState.value) {
                 EqkingTheme(darkTheme = darkTheme) {
                     // Track onboarding state reactively so transitioning to Dashboard
-                    // after onboarding completes happens without a restart.
+                    // after onboarding completes happens smoothly without a restart.
                     var onboardingDone by remember {
                         mutableStateOf(isOnboardingComplete(this@MainActivity))
                     }
 
-                    if (onboardingDone) {
-                        DashboardScreen()
-                    } else {
-                        OnboardingScreen(
-                            onComplete = { onboardingDone = true }
-                        )
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = onboardingDone,
+                        transitionSpec = {
+                            com.geofelixprimesolution.eqking.ui.theme.EqMotion.directionalTabTransition(isForward = targetState)
+                        },
+                        label = "OnboardingToDashboardTransition"
+                    ) { done ->
+                        if (done) {
+                            DashboardScreen()
+                        } else {
+                            OnboardingScreen(
+                                onComplete = { onboardingDone = true }
+                            )
+                        }
                     }
                 }
             }
@@ -152,23 +181,26 @@ class MainActivity : ComponentActivity() {
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleAuthIntent(intent)
     }
 
     private fun handleAuthIntent(intent: Intent?) {
+        SpotifyManager.extractErrorFromIntent(intent)?.let { err ->
+            android.util.Log.w("EqkingSpotify", "Auth error received: $err")
+            SpotifyRepository.reportAuthError(err)
+        }
         SpotifyManager.extractCodeFromIntent(intent)?.let { code ->
-            android.util.Log.d("EqkingSpotify", "Auth code received: $code")
+            android.util.Log.d("EqkingSpotify", "Auth code received")
             lifecycleScope.launch {
                 SpotifyRepository.exchangeTokenAndLoad(this@MainActivity, code)
             }
         }
-        TidalManager.extractCodeFromIntent(intent)?.let { code ->
-            android.util.Log.d("EqkingTidal", "Auth code received: $code")
-            StreamingAuthState.setTidalConnected(this, true)
-        }
-        DeezerManager.extractCodeFromIntent(intent)?.let { code ->
-            android.util.Log.d("EqkingDeezer", "Auth code received: $code")
-            StreamingAuthState.setDeezerConnected(this, true)
+        TidalManager.extractLoginQueryFromIntent(intent)?.let { rawQuery ->
+            android.util.Log.d("EqkingTidal", "OAuth 2.1 callback query received")
+            lifecycleScope.launch {
+                TidalRepository.finalizeLoginAndLoad(this@MainActivity, rawQuery)
+            }
         }
     }
 }

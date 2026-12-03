@@ -2,6 +2,7 @@ package com.geofelixprimesolution.eqking.audio
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -31,6 +32,7 @@ object EqRepository {
     private const val KEY_LIMITER_ENABLED = "limiter_enabled"
     private const val KEY_LIMITER_THRESHOLD = "limiter_threshold"
     private const val KEY_CHANNEL_BALANCE = "channel_balance"
+    private const val KEY_DEVICE_PROFILES = "device_eq_profiles_v1"
 
     private var prefs: SharedPreferences? = null
 
@@ -61,6 +63,9 @@ object EqRepository {
         _themePreference.value = prefs!!.getString(KEY_THEME, "system") ?: "system"
         val rawRate = prefs!!.getString(KEY_REFRESH_RATE, "120hz") ?: "120hz"
         _refreshRatePreference.value = if (rawRate == "185hz") "185hz" else "120hz"
+        _deviceProfiles.value = DeviceEqProfileCodec.decode(
+            prefs!!.getString(KEY_DEVICE_PROFILES, null)
+        )
     }
 
     // 8-Band Equalizer Values (-1f to 1f)
@@ -121,6 +126,14 @@ object EqRepository {
     private val _channelBalance = MutableStateFlow(0f)
     val channelBalance: StateFlow<Float> = _channelBalance
 
+    // Remembered per-device EQ profiles keyed by normalizeDeviceKey(deviceName)
+    private val _deviceProfiles = MutableStateFlow<Map<String, DeviceEqProfile>>(emptyMap())
+    val deviceProfiles: StateFlow<Map<String, DeviceEqProfile>> = _deviceProfiles
+
+    // Ephemeral Studio A/B Bypass Compare flag (never persisted across cold starts)
+    private val _isBypassComparing = MutableStateFlow(false)
+    val isBypassComparing: StateFlow<Boolean> = _isBypassComparing
+
     /**
      * Updates the in-memory band value only — no disk write. Called on every drag sample
      * (many times/sec), so persisting here would mean a SharedPreferences commit per frame.
@@ -152,85 +165,143 @@ object EqRepository {
 
     fun setSpatialAudio(enabled: Boolean) {
         _isSpatialAudioEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_SPATIAL, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_SPATIAL, enabled) }
     }
 
     fun setMasterGain(gain: Float) {
         _masterGain.value = gain
-        prefs?.edit()?.putFloat(KEY_MASTER_GAIN, gain)?.apply()
+        prefs?.edit { putFloat(KEY_MASTER_GAIN, gain) }
     }
 
     fun setActivePresetName(name: String) {
         _activePresetName.value = name
-        prefs?.edit()?.putString(KEY_PRESET_NAME, name)?.apply()
+        prefs?.edit { putString(KEY_PRESET_NAME, name) }
     }
 
     /** Pin a preset name to auto-load on every cold start. Pass null to clear. */
     fun setStartupPreset(name: String?) {
         _startupPresetName.value = name
-        prefs?.edit()?.putString(KEY_STARTUP_PRESET, name)?.apply()
+        prefs?.edit { putString(KEY_STARTUP_PRESET, name) }
     }
     /** Persist the user's chosen theme preference. Values: "system", "dark", "light". */
     fun setThemePreference(theme: String) {
         _themePreference.value = theme
-        prefs?.edit()?.putString(KEY_THEME, theme)?.apply()
+        prefs?.edit { putString(KEY_THEME, theme) }
     }
 
     /** Persist the user's chosen refresh rate policy. Values: "120hz", "185hz". */
     fun setRefreshRatePreference(policy: String) {
         val normalized = if (policy == "185hz") "185hz" else "120hz"
         _refreshRatePreference.value = normalized
-        prefs?.edit()?.putString(KEY_REFRESH_RATE, normalized)?.apply()
+        prefs?.edit { putString(KEY_REFRESH_RATE, normalized) }
     }
     fun getStartupPresetName(): String? = _startupPresetName.value
 
     fun setGlobalEqEnabled(enabled: Boolean) {
         _isGlobalEqEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_GLOBAL_EQ, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_GLOBAL_EQ, enabled) }
     }
 
     fun setAutoEqEnabled(enabled: Boolean) {
         _isAutoEqEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_AUTO_EQ, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_AUTO_EQ, enabled) }
     }
 
     fun setGraphicEqEnabled(enabled: Boolean) {
         _isGraphicEqEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_GRAPHIC_EQ, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_GRAPHIC_EQ, enabled) }
     }
 
     fun setBassTunerEnabled(enabled: Boolean) {
         _isBassTunerEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_BASS_ENABLED, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_BASS_ENABLED, enabled) }
     }
 
     fun setBassBoostStrength(strength: Float) {
         _bassBoostStrength.value = strength
-        prefs?.edit()?.putFloat(KEY_BASS_STRENGTH, strength)?.apply()
+        prefs?.edit { putFloat(KEY_BASS_STRENGTH, strength) }
     }
 
     fun setReverbEnabled(enabled: Boolean) {
         _isReverbEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_REVERB_ENABLED, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_REVERB_ENABLED, enabled) }
     }
 
     fun setReverbPreset(preset: Short) {
         _reverbPreset.value = preset
-        prefs?.edit()?.putInt(KEY_REVERB_PRESET, preset.toInt())?.apply()
+        prefs?.edit { putInt(KEY_REVERB_PRESET, preset.toInt()) }
     }
 
     fun setLimiterEnabled(enabled: Boolean) {
         _isLimiterEnabled.value = enabled
-        prefs?.edit()?.putBoolean(KEY_LIMITER_ENABLED, enabled)?.apply()
+        prefs?.edit { putBoolean(KEY_LIMITER_ENABLED, enabled) }
     }
 
     fun setLimiterThreshold(threshold: Float) {
         _limiterThreshold.value = threshold
-        prefs?.edit()?.putFloat(KEY_LIMITER_THRESHOLD, threshold)?.apply()
+        prefs?.edit { putFloat(KEY_LIMITER_THRESHOLD, threshold) }
     }
 
     fun setChannelBalance(balance: Float) {
         _channelBalance.value = balance
-        prefs?.edit()?.putFloat(KEY_CHANNEL_BALANCE, balance)?.apply()
+        prefs?.edit { putFloat(KEY_CHANNEL_BALANCE, balance) }
+    }
+
+    /** Saves or overwrites a remembered EQ/DSP snapshot for an audio output device. */
+    fun saveDeviceProfile(profile: DeviceEqProfile) {
+        val key = normalizeDeviceKey(profile.deviceName)
+        if (key.isEmpty()) return
+        val updated = _deviceProfiles.value.toMutableMap()
+        updated[key] = profile
+        _deviceProfiles.value = updated
+        persistDeviceProfiles(updated)
+    }
+
+    /** Removes any remembered EQ/DSP snapshot for [deviceName]. */
+    fun removeDeviceProfile(deviceName: String) {
+        val key = normalizeDeviceKey(deviceName)
+        if (!_deviceProfiles.value.containsKey(key)) return
+        val updated = _deviceProfiles.value.toMutableMap()
+        updated.remove(key)
+        _deviceProfiles.value = updated
+        persistDeviceProfiles(updated)
+    }
+
+    fun getDeviceProfile(deviceName: String): DeviceEqProfile? =
+        _deviceProfiles.value[normalizeDeviceKey(deviceName)]
+
+    /** Atomically restores a saved [DeviceEqProfile] to live state and persists it. */
+    fun applyDeviceProfile(profile: DeviceEqProfile) {
+        val sanitizedBands = List(DeviceEqProfile.BAND_COUNT) { i ->
+            profile.bands.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+        }
+        val gain = profile.masterGain.coerceIn(-1f, 1f)
+        val bassStrength = profile.bassBoostStrength.coerceIn(0f, 1f)
+        val presetName = profile.presetName.ifBlank { "Custom" }
+
+        _bands.value = sanitizedBands
+        _masterGain.value = gain
+        _isSpatialAudioEnabled.value = profile.isSpatialAudioEnabled
+        _isBassTunerEnabled.value = profile.isBassTunerEnabled
+        _bassBoostStrength.value = bassStrength
+        _activePresetName.value = presetName
+
+        prefs?.edit()?.apply {
+            sanitizedBands.forEachIndexed { i, v -> putFloat("$KEY_BAND_PREFIX$i", v) }
+            putFloat(KEY_MASTER_GAIN, gain)
+            putBoolean(KEY_SPATIAL, profile.isSpatialAudioEnabled)
+            putBoolean(KEY_BASS_ENABLED, profile.isBassTunerEnabled)
+            putFloat(KEY_BASS_STRENGTH, bassStrength)
+            putString(KEY_PRESET_NAME, presetName)
+            apply()
+        }
+    }
+
+    fun setBypassComparing(comparing: Boolean) {
+        _isBypassComparing.value = comparing
+    }
+
+    private fun persistDeviceProfiles(profiles: Map<String, DeviceEqProfile>) {
+        prefs?.edit { putString(KEY_DEVICE_PROFILES, DeviceEqProfileCodec.encode(profiles)) }
     }
 }

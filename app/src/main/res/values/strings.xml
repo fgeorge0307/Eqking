@@ -1,18 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Eqking</string>
-    <string name="fab_content_description">Action</string>
-    <string name="image_view_item_transform_content_description">Image</string>
-    <string name="nav_header_desc">Header Description</string>
-    <string name="nav_header_title">Eqking Header</string>
-    <string name="nav_header_subtitle">Master your sound</string>
-    <string name="menu_transform">Transform</string>
-    <string name="menu_reflow">Reflow</string>
-    <string name="menu_slideshow">Slideshow</string>
-    <string name="menu_settings">Settings</string>
 
     <!-- Widget descriptions -->
     <string name="widget_eq_visualizer_description">Live EQ waveform on your home screen</string>
     <string name="widget_now_playing_description">Now Playing controls with album art</string>
     <string name="widget_mini_eq_description">Mini EQ status bar</string>
+    <string name="widget_power_toggle_description">Toggle Eqking master equalizer power</string>
+
+    <!-- AppFunctions -->
+    <string name="appfunctions_display_description">Control Eqking equalizer presets, bass boost, spatial audio, and playback</string>
+
+    <!-- Widget labels & accessibility -->
+    <string name="widget_preset_custom">Custom</string>
+    <string name="widget_preset_flat">Flat</string>
+    <string name="widget_eq_short" translatable="false">EQ</string>
+    <string name="widget_eq_waveform_desc">EQ Waveform</string>
+    <string name="widget_open_app_desc">Open Eqking</string>
+    <string name="widget_album_art_desc">Album Art</string>
+    <string name="widget_not_playing">Not Playing</string>
+    <string name="widget_open_music_app_hint">Open a music app to begin</string>
+    <string name="widget_action_previous_desc">Previous</string>
+    <string name="widget_action_play_pause_desc">Play/Pause</string>
+    <string name="widget_action_next_desc">Next</string>
+    <string name="widget_power_toggle_desc">Master Power Toggle</string>
+    <string name="widget_eq_on">EQ ON</string>
+
+    <!-- Widget EQ band labels -->
+    <string name="widget_band_60" translatable="false">60</string>
+    <string name="widget_band_170" translatable="false">170</string>
+    <string name="widget_band_310" translatable="false">310</string>
+    <string name="widget_band_600" translatable="false">600</string>
+    <string name="widget_band_1k" translatable="false">1K</string>
+    <string name="widget_band_3k" translatable="false">3K</string>
+    <string name="widget_band_6k" translatable="false">6K</string>
+    <string name="widget_band_16k" translatable="false">16K</string>
 </resources>

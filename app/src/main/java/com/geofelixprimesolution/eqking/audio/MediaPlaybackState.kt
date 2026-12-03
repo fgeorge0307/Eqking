@@ -5,6 +5,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.util.Log
+import androidx.core.graphics.scale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -43,6 +44,21 @@ data class NowPlayingInfo(
 )
 
 /**
+ * Delegate implemented by in-app streaming engines (TIDAL native Media3 player,
+ * Spotify Connect remote player) so Eqking's mini-player, full-screen Now Playing sheet,
+ * and widgets can control them seamlessly.
+ */
+interface StreamingTransportDelegate {
+    val sourceName: String
+    fun play()
+    fun pause()
+    fun skipNext()
+    fun skipPrevious()
+    fun seekTo(positionMs: Long)
+    fun onDeactivated() {}
+}
+
+/**
  * Singleton that bridges the MediaSessionCallback (NotificationListenerService)
  * and the UI layer. Exposes a reactive StateFlow of the current playback state.
  */
@@ -53,6 +69,7 @@ object MediaPlaybackState {
     val nowPlaying: StateFlow<NowPlayingInfo> = _nowPlaying
 
     private var activeController: MediaController? = null
+    private var activeStreamingDelegate: StreamingTransportDelegate? = null
     var isLocalActivity = false
 
     // ── External artwork cache ──
@@ -85,11 +102,9 @@ object MediaPlaybackState {
         if (maxSide <= MAX_ART_PX) return src
         return try {
             val scale = MAX_ART_PX.toFloat() / maxSide
-            Bitmap.createScaledBitmap(
-                src,
+            src.scale(
                 (src.width * scale).toInt().coerceAtLeast(1),
-                (src.height * scale).toInt().coerceAtLeast(1),
-                true
+                (src.height * scale).toInt().coerceAtLeast(1)
             )
         } catch (_: Exception) {
             src
@@ -238,9 +253,36 @@ object MediaPlaybackState {
         activeController = null
     }
 
-    // --- Playback controls forwarded to the active media app or built-in streamer ---
+    fun activateStreamingDelegate(delegate: StreamingTransportDelegate) {
+        if (activeStreamingDelegate !== delegate) {
+            try { activeStreamingDelegate?.onDeactivated() } catch (_: Exception) {}
+        }
+        activeStreamingDelegate = delegate
+        isLocalActivity = true
+        // Pause built-in local/radio player so audio sources never overlap
+        try { LocalMediaController.pauseIfPlaying() } catch (_: Exception) {}
+        if (activeController != null &&
+            activeController?.playbackState?.state == PlaybackState.STATE_PLAYING &&
+            mapPackageToFriendlyName(activeController?.packageName ?: "") != delegate.sourceName
+        ) {
+            try { activeController?.transportControls?.pause() } catch (_: Exception) {}
+        }
+    }
+
+    fun clearStreamingDelegate(delegate: StreamingTransportDelegate? = null) {
+        if (delegate == null || activeStreamingDelegate === delegate) {
+            activeStreamingDelegate = null
+        }
+    }
+
+    // --- Playback controls forwarded to the active streaming delegate, media app, or built-in streamer ---
 
     fun play() {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            delegate.play()
+            return
+        }
         if (isLocalActivity || activeController == null || _nowPlaying.value.title.isEmpty()) {
             LocalMediaController.togglePlayPause()
         } else {
@@ -249,11 +291,21 @@ object MediaPlaybackState {
     }
 
     fun pause() {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            delegate.pause()
+            return
+        }
         if (isLocalActivity) LocalMediaController.togglePlayPause()
         else activeController?.transportControls?.pause()
     }
 
     fun togglePlayPause() {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            if (_nowPlaying.value.isPlaying) delegate.pause() else delegate.play()
+            return
+        }
         if (isLocalActivity || activeController == null || _nowPlaying.value.title.isEmpty()) {
             LocalMediaController.togglePlayPause()
         } else if (_nowPlaying.value.isPlaying) {
@@ -264,6 +316,11 @@ object MediaPlaybackState {
     }
 
     fun skipNext() {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            delegate.skipNext()
+            return
+        }
         if (isLocalActivity || activeController == null) {
             LocalMediaController.skipNext()
         } else {
@@ -272,6 +329,11 @@ object MediaPlaybackState {
     }
 
     fun skipPrevious() {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            delegate.skipPrevious()
+            return
+        }
         if (isLocalActivity || activeController == null) {
             LocalMediaController.skipPrevious()
         } else {
@@ -280,6 +342,12 @@ object MediaPlaybackState {
     }
 
     fun seekTo(positionMs: Long) {
+        val delegate = activeStreamingDelegate
+        if (delegate != null) {
+            delegate.seekTo(positionMs)
+            _nowPlaying.update { it.copy(positionMs = positionMs, lastUpdateTimeMs = System.currentTimeMillis()) }
+            return
+        }
         if (isLocalActivity) LocalMediaController.seekTo(positionMs)
         else activeController?.transportControls?.seekTo(positionMs)
 
@@ -321,6 +389,10 @@ object MediaPlaybackState {
     }
 
     fun forceLocalPlaybackActive() {
+        activeStreamingDelegate?.let {
+            try { it.onDeactivated() } catch (_: Exception) {}
+        }
+        activeStreamingDelegate = null
         isLocalActivity = true
         if (activeController != null &&
             activeController?.playbackState?.state == PlaybackState.STATE_PLAYING

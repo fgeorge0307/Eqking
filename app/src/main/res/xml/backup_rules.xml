@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <include domain="sharedpref" path="." />
+    <!--
+        Allowlist ONLY non-sensitive EQ preferences and local Room database.
+        Automatically excludes OAuth tokens (streaming_auth.xml), PKCE verifiers
+        (spotify_pkce.xml), and Keystore-encrypted TIDAL SDK SharedPreferences
+        (which cannot be decrypted after cross-device restore).
+    -->
+    <include domain="sharedpref" path="eqking_eq_prefs.xml" />
+    <include domain="sharedpref" path="eqking_prefs.xml" />
     <include domain="database" path="." />
-    <!-- Exclude sensitive OAuth access/refresh tokens and PKCE verifiers from cloud backup -->
-    <exclude domain="sharedpref" path="streaming_auth.xml" />
-    <exclude domain="sharedpref" path="spotify_pkce.xml" />
 </full-backup-content>

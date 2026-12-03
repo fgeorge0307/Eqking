@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="2" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-03T13:00:09" hostname="localhost">
+  <testsuite name="com.geofelixprimesolution.eqking.baselineprofile.BaselineProfileGenerator" tests="2" failures="0" errors="0" skipped="0" time="245.306" timestamp="2026-12-03T13:00:09" hostname="localhost">
+    <properties>
+      <property name="device" value="57081FDCQ00BR8" />
+    </properties>
+    <testcase name="generateStartupProfile" classname="com.geofelixprimesolution.eqking.baselineprofile.BaselineProfileGenerator" time="70.111" />
+    <testcase name="generateCriticalUserJourneysProfile" classname="com.geofelixprimesolution.eqking.baselineprofile.BaselineProfileGenerator" time="175.195" />
+  </testsuite>
+</testsuites>

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,10 +65,14 @@ class BluetoothDeviceScanner(private val context: Context) {
     fun startScanning() {
         // Always register for hardware device routing changes (Wired/USB/Speaker)
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
-        
-        // Setup Bluetooth proxy if permitted
+
+        // Setup Bluetooth proxy if permitted (guarded against mid-session revocation)
         if (hasBluetoothPermissions() && bluetoothAdapter?.isEnabled == true) {
-            bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+            try {
+                bluetoothAdapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+            } catch (_: SecurityException) {
+                // Permission revoked mid-session; fall back to AudioManager output routing
+            }
         }
         evaluateAudioRoute()
     }
@@ -75,22 +80,37 @@ class BluetoothDeviceScanner(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun evaluateAudioRoute() {
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        
-        // Priority 1: Bluetooth A2DP
-        val btDevice = outputs.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+
+        // Priority 1: Bluetooth A2DP or Bluetooth LE Audio (Android 12+ LC3 headsets/speakers)
+        val btDevice = outputs.find { device ->
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    (device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        }
         if (btDevice != null) {
-            val deviceName = if (hasBluetoothPermissions() && a2dpProxy != null && !a2dpProxy!!.connectedDevices.isNullOrEmpty()) {
-                a2dpProxy!!.connectedDevices.first().name ?: "Unknown Headset"
+            val isLeAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (btDevice.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    btDevice.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            val a2dpDeviceName = if (!isLeAudio && hasBluetoothPermissions()) {
+                try {
+                    a2dpProxy?.connectedDevices?.firstOrNull()?.name
+                } catch (_: SecurityException) {
+                    null
+                }
             } else {
-                btDevice.productName?.toString().takeIf { !it.isNullOrBlank() } ?: "Bluetooth Audio"
+                null
             }
+            val deviceName = a2dpDeviceName?.takeIf { it.isNotBlank() }
+                ?: btDevice.productName?.toString()?.takeIf { it.isNotBlank() }
+                ?: "Bluetooth Audio"
             
             val codecInfo = getCodecInfoForDevice(deviceName)
             _connectedDevice.value = ConnectedHeadphone(
                 name = deviceName,
-                codec = codecInfo.codec,
-                sampleRate = codecInfo.sampleRate,
-                isHiRes = codecInfo.isHiRes,
+                codec = if (isLeAudio) "LC3 LE Audio" else codecInfo.codec,
+                sampleRate = if (isLeAudio) "24-bit / 48kHz" else codecInfo.sampleRate,
+                isHiRes = isLeAudio || codecInfo.isHiRes,
                 imageUrl = codecInfo.imageUrl
             )
             return
@@ -273,6 +293,7 @@ class BluetoothDeviceScanner(private val context: Context) {
     }
 
     private fun hasBluetoothPermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     }
 }
