@@ -1,2 +1,0 @@
-
-57081FDCQ00BR837À‹ñ©;*	arm64-v8a2Google:57081FDCQ00BR8RPixel 10 Pro XL

@@ -1,1 +1,0 @@
-com.geofelixprimesolution.eqking.baselineprofile

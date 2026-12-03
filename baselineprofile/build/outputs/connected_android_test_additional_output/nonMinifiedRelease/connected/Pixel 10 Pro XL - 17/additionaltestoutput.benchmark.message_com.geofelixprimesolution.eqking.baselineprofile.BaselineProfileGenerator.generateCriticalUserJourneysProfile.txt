@@ -1,6 +1,0 @@
-BaselineProfileGenerator_generateCriticalUserJourneysProfile
-Total run time Ns: 175691556853.
-Baseline profile [results](file://BaselineProfileGenerator_generateCriticalUserJourneysProfile-baseline-prof-2026-12-03-13-00-07.txt)
-
-To copy the profile use:
-adb -s 57081FDCQ00BR8 pull "/sdcard/Android/media/com.geofelixprimesolution.eqking.baselineprofile/additional_test_output/BaselineProfileGenerator_generateCriticalUserJourneysProfile-baseline-prof.txt" .
