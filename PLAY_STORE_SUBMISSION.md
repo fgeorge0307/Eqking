@@ -51,7 +51,7 @@ Use this ready-to-paste submission package in **Google Play Console** when uploa
 | Does your app collect or share any of the required user data types? | **Yes (Collected, not Shared)** | **App info and performance → Crash logs** and **Device or other IDs → Firebase Crashlytics installation UUID** (collected strictly for **App functionality / Crash diagnostics**; not linked to personal identity; not used for ads). Core EQ, Bluetooth profiles, local library, and OAuth tokens stay strictly on-device. |
 | Is all data encrypted in transit? | **Yes** | Firebase Crashlytics, Spotify, TIDAL, and Radio Browser metadata use HTTPS; cleartext is permitted only for user-selected legacy public radio streams via domain-scoped configuration. |
 | Do you provide a way for users to request that their data is deleted? | **Not applicable** (no Eqking user account; Crashlytics logs are anonymous and auto-expire after 90 days) | Users can disconnect Spotify/TIDAL in Settings and clear local app data at any time. |
-| Privacy Policy URL | Host `PRIVACY_POLICY.md` on GitHub Pages or your website | Replace placeholder contact email in `PRIVACY_POLICY.md` before publishing. |
+| Privacy Policy URL | `https://fgeorge0307.github.io/Eqking/privacy-policy.html` | Enable **Settings → Pages → Source: Deploy from a branch (`main`, `/docs`)** in your GitHub repository to publish immediately. |
 
 ---
 

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Eqking — 10-Band EQ &amp; Radio for Android</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b0d12;
+      --surface: #141822;
+      --border: #252b3b;
+      --text: #eef1f7;
+      --muted: #9aa4b8;
+      --accent: #ff7011;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f7f8fb;
+        --surface: #ffffff;
+        --border: #e3e7ef;
+        --text: #131722;
+        --muted: #525d73;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 48px 16px;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 40px 32px;
+      text-align: center;
+    }
+    h1 { margin: 0 0 12px; font-size: 2.3rem; letter-spacing: -0.03em; }
+    p.lead { color: var(--muted); font-size: 1.08rem; max-width: 540px; margin: 0 auto 28px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 24px; }
+    .btn {
+      display: inline-block;
+      padding: 12px 22px;
+      border-radius: 999px;
+      font-weight: 600;
+      text-decoration: none;
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn.secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    footer { margin-top: 32px; color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Eqking</h1>
+    <p class="lead">
+      Precision 10-band equalizer, per-headphone Bluetooth AutoEQ profiles, global live radio,
+      local music player, Google Cast, and Android Auto for Android.
+    </p>
+    <div class="actions">
+      <a class="btn" href="./privacy-policy.html">Privacy Policy</a>
+      <a class="btn secondary" href="mailto:amassomago@gmail.com">Support Contact</a>
+    </div>
+    <footer>GeoFelix Prime Solution · <code>com.geofelixprimesolution.eqking</code></footer>
+  </main>
+</body>
+</html>

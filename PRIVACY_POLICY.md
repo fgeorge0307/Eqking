@@ -3,7 +3,7 @@
 **Effective Date:** December 3, 2026  
 **Developer:** GeoFelix Prime Solution  
 **Application:** Eqking (`com.geofelixprimesolution.eqking`)  
-**Contact:** privacy@geofelixprimesolution.com *(replace with your published support email before hosting)*
+**Contact:** amassomago@gmail.com
 
 ---
 
@@ -59,4 +59,4 @@ If we add optional diagnostics (such as crash reporting) or new cloud features i
 ## 7. Contact Us
 
 If you have questions about this Privacy Policy or your data, contact GeoFelix Prime Solution at:  
-`privacy@geofelixprimesolution.com` *(replace with your active support email before publishing)*
+**amassomago@gmail.com**

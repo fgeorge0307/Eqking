@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Eqking — Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b0d12;
+      --surface: #141822;
+      --border: #252b3b;
+      --text: #eef1f7;
+      --muted: #9aa4b8;
+      --accent: #ff7011;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f7f8fb;
+        --surface: #ffffff;
+        --border: #e3e7ef;
+        --text: #131722;
+        --muted: #525d73;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      padding: 32px 16px 64px;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 32px;
+    }
+    h1 { margin-top: 0; font-size: 2rem; letter-spacing: -0.02em; }
+    h2 { margin-top: 2rem; font-size: 1.2rem; color: var(--accent); }
+    p, li { color: var(--text); }
+    .meta {
+      color: var(--muted);
+      font-size: 0.92rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      background: rgba(255, 112, 17, 0.12);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.9em;
+    }
+    footer {
+      margin-top: 32px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Eqking Privacy Policy</h1>
+    <div class="meta">
+      <strong>Effective Date:</strong> December 3, 2026 &nbsp;·&nbsp;
+      <strong>Developer:</strong> GeoFelix Prime Solution &nbsp;·&nbsp;
+      <strong>Package:</strong> <code>com.geofelixprimesolution.eqking</code><br />
+      <strong>Contact:</strong> <a href="mailto:amassomago@gmail.com">amassomago@gmail.com</a>
+    </div>
+
+    <h2>1. Summary</h2>
+    <p>
+      Eqking is a local-first Android audio equalizer, live internet radio player, and music controller.
+      We do <strong>not</strong> run third-party advertising networks, we do <strong>not</strong> sell or
+      rent personal data, and we do <strong>not</strong> require you to create an Eqking account.
+    </p>
+
+    <h2>2. Information Accessed On Your Device</h2>
+    <p>All core audio processing and equalizer settings happen locally on your Android device:</p>
+    <ul>
+      <li><strong>Audio Sessions &amp; Playback Metadata (<code>MODIFY_AUDIO_SETTINGS</code>, optional Notification Listener):</strong> Used exclusively on-device to attach the equalizer/dynamics engine to active audio sessions and display Now Playing track details and artwork in the app and home screen widgets. Playback metadata is never transmitted to GeoFelix Prime Solution servers.</li>
+      <li><strong>Local Music Library (<code>READ_MEDIA_AUDIO</code> / <code>READ_EXTERNAL_STORAGE</code> on Android 12 and below):</strong> Used only when you browse or play local audio files stored on your device. File paths and custom playlists are stored locally in an on-device Room database.</li>
+      <li><strong>Bluetooth Audio Devices (<code>BLUETOOTH_CONNECT</code>):</strong> Used on-device to identify your connected headphones or speakers, display codec details, and automatically switch to your saved per-device EQ profile. Bluetooth device names and addresses are never uploaded off your device.</li>
+      <li><strong>Equalizer Profiles &amp; Preferences:</strong> Saved locally on your device using Android <code>SharedPreferences</code>, <code>DataStore</code>, and Room. Sensitive streaming tokens are explicitly excluded from Android cloud backup.</li>
+    </ul>
+
+    <h2>3. Optional Online Features &amp; Third-Party Services</h2>
+    <ul>
+      <li><strong>Internet Radio Directory (Radio Browser API):</strong> Station searches and listings are requested from the public, community-maintained <code>radio-browser.info</code> API. Live radio streams connect directly to the broadcaster's server.</li>
+      <li><strong>Spotify Integration (Optional):</strong> Uses OAuth 2.0 PKCE directly with Spotify. Tokens are stored locally on your device and can be disconnected at any time in <em>Settings → Streaming Services</em>.</li>
+      <li><strong>TIDAL Integration (Optional):</strong> Uses the official TIDAL Android SDK directly with TIDAL. Tokens remain on your device and can be revoked at any time in <em>Settings → Streaming Services</em>.</li>
+      <li><strong>Google Cast (Optional):</strong> When you tap the Cast button, Android MediaRouter discovers Cast-compatible speakers/TVs on your local Wi-Fi network and transfers supported streams to the selected receiver.</li>
+      <li><strong>Crash Reporting (Firebase Crashlytics):</strong> To diagnose app stability issues and fix crashes, Eqking uses Google Firebase Crashlytics. When a crash occurs, anonymous crash stack traces, device model, OS version, and Crashlytics installation UUID are transmitted over HTTPS to Google Firebase. Crash reports do not include your audio files, listening history, Bluetooth device names, or streaming credentials.</li>
+    </ul>
+
+    <h2>4. Data Sharing &amp; Retention</h2>
+    <ul>
+      <li><strong>No Data Selling:</strong> We do not sell, trade, or share your personal data with data brokers or advertisers.</li>
+      <li><strong>Crash Diagnostics Retention:</strong> Firebase Crashlytics retains anonymized crash logs for up to 90 days for stability monitoring.</li>
+      <li><strong>Local Data Control:</strong> You can disconnect Spotify/TIDAL in Settings, clear app data in Android Settings, or uninstall Eqking at any time to permanently erase all locally stored data.</li>
+    </ul>
+
+    <h2>5. Children's Privacy</h2>
+    <p>
+      Eqking is a general-audience audio utility and does not knowingly collect personal information
+      from children under 13 (or the applicable age of digital consent in your jurisdiction).
+    </p>
+
+    <h2>6. Changes to This Policy</h2>
+    <p>
+      If we add new diagnostics or cloud features in a future release, we will update this Privacy Policy
+      and the Google Play Data Safety declarations before publishing the update.
+    </p>
+
+    <h2>7. Contact Us</h2>
+    <p>
+      If you have questions about this Privacy Policy or your data, contact GeoFelix Prime Solution at
+      <a href="mailto:amassomago@gmail.com">amassomago@gmail.com</a>.
+    </p>
+
+    <footer>
+      <a href="./">← Back to Eqking</a>
+    </footer>
+  </main>
+</body>
+</html>

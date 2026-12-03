@@ -10,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
@@ -82,45 +83,62 @@ class StartupBenchmarks {
             clickAndScroll(device, "EQ")
             clickAndScroll(device, "Radio")
             clickAndScroll(device, "Settings")
-            device.wait(Until.findObject(By.text("Home")), 3_000)?.click()
-            device.waitForIdle()
+            safeClick(device, By.text("Home"), timeoutMs = 3_000)
         }
     }
 
     private fun clickAndScroll(device: UiDevice, tabLabel: String) {
-        val tab = device.wait(Until.findObject(By.text(tabLabel)), 3_000) ?: return
-        tab.click()
-        device.waitForIdle()
-        val scrollable = device.findObject(By.scrollable(true))
-        if (scrollable != null) {
-            scrollable.setGestureMargin(device.displayWidth / 5)
-            scrollable.fling(Direction.DOWN)
-            device.waitForIdle()
-            scrollable.fling(Direction.UP)
-            device.waitForIdle()
+        if (!safeClick(device, By.text(tabLabel), timeoutMs = 3_000)) return
+        repeat(2) {
+            try {
+                val scrollable = device.findObject(By.scrollable(true)) ?: return
+                scrollable.setGestureMargin(device.displayWidth / 5)
+                scrollable.fling(Direction.DOWN)
+                device.waitForIdle()
+                scrollable.fling(Direction.UP)
+                device.waitForIdle()
+                return
+            } catch (_: StaleObjectException) {
+                device.waitForIdle()
+            }
         }
     }
 
     private fun dismissInitialPromptsIfAny(device: UiDevice) {
         val allowPattern = Pattern.compile("Allow|While using the app", Pattern.CASE_INSENSITIVE)
+        repeat(3) {
+            safeClick(device, By.text(allowPattern), timeoutMs = 800)
+        }
+        repeat(6) {
+            if (safeClick(device, By.text("Next"), timeoutMs = 500)) {
+                return@repeat
+            }
+            if (safeClick(device, By.text("Start Listening"), timeoutMs = 500)) {
+                return
+            }
+            if (device.hasObject(By.text("Home"))) {
+                return
+            }
+        }
+        safeClick(device, By.text("Start Listening"), timeoutMs = 800)
+    }
+
+    private fun safeClick(
+        device: UiDevice,
+        selector: androidx.test.uiautomator.BySelector,
+        timeoutMs: Long
+    ): Boolean {
         repeat(2) {
-            device.wait(Until.findObject(By.text(allowPattern)), 800)?.let {
-                it.click()
+            try {
+                val target = device.wait(Until.findObject(selector), timeoutMs) ?: return false
+                target.click()
+                device.waitForIdle()
+                return true
+            } catch (_: StaleObjectException) {
                 device.waitForIdle()
             }
         }
-        if (device.hasObject(By.text("Next")) || device.hasObject(By.text("Start Listening"))) {
-            repeat(5) {
-                device.findObject(By.text("Next"))?.let {
-                    it.click()
-                    device.waitForIdle()
-                }
-            }
-            device.findObject(By.text("Start Listening"))?.let {
-                it.click()
-                device.waitForIdle()
-            }
-        }
+        return false
     }
 
     companion object {
