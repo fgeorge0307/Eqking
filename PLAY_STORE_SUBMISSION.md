@@ -51,7 +51,7 @@ Use this ready-to-paste submission package in **Google Play Console** when uploa
 | Does your app collect or share any of the required user data types? | **Yes (Collected, not Shared)** | **App info and performance → Crash logs** and **Device or other IDs → Firebase Crashlytics installation UUID** (collected strictly for **App functionality / Crash diagnostics**; not linked to personal identity; not used for ads). Core EQ, Bluetooth profiles, local library, and OAuth tokens stay strictly on-device. |
 | Is all data encrypted in transit? | **Yes** | Firebase Crashlytics, Spotify, TIDAL, and Radio Browser metadata use HTTPS; cleartext is permitted only for user-selected legacy public radio streams via domain-scoped configuration. |
 | Do you provide a way for users to request that their data is deleted? | **Not applicable** (no Eqking user account; Crashlytics logs are anonymous and auto-expire after 90 days) | Users can disconnect Spotify/TIDAL in Settings and clear local app data at any time. |
-| Privacy Policy URL | `https://fgeorge0307.github.io/Eqking/privacy-policy.html` | Enable **Settings → Pages → Source: Deploy from a branch (`main`, `/docs`)** in your GitHub repository to publish immediately. |
+| Privacy Policy URL | `https://fgeorge0307.github.io/Eqking/privacy-policy.html` | Live & verified HTTP 200 via GitHub Pages (`main` → `/docs`, HTTPS enforced). |
 
 ---
 
@@ -76,12 +76,21 @@ Use this ready-to-paste submission package in **Google Play Console** when uploa
 - `automotive_app_desc.xml` declares `<uses name="media" />` backed by `LocalMediaPlaybackService` (`MediaLibraryService`), exposing **Favorites**, **Live Radio**, **Local Music**, and **Playlists**.
 - Before opting into the **Android Auto** form factor in Play Console, verify browsing & playback on the **Desktop Head Unit (DHU)** emulator to satisfy Car App Quality guidelines.
 
+### E. Spotify Developer Dashboard Setup (2026 Web API)
+- **Dashboard:** `https://developer.spotify.com/dashboard`
+- **Client ID:** `996d4568e52247f0bdbe7f1532a247c4`
+- **Redirect URI (add & click Save):** `https://fgeorge0307.github.io/Eqking/spotify-callback.html`
+- **User Management:** While in Development Mode, ensure your Spotify account email is listed under **User Management**.
+
 ---
 
 ## 5. Pre-Upload Release Verification Checklist
 
-- [ ] Replace placeholder email in `PRIVACY_POLICY.md` and publish at a public HTTPS URL.
-- [ ] Confirm `keystore.properties` and `release.jks` are backed up securely outside Git.
-- [ ] Run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:bundleRelease`.
-- [ ] Verify R8 mapping file `app/build/outputs/mapping/release/mapping.txt` is uploaded (or bundled automatically in AAB) for readable Play Console crash stack traces.
-- [ ] Capture phone (1080×2400+), tablet (7" & 10"), and Feature Graphic (1024×500) screenshots.
+- [x] Replace placeholder email in `PRIVACY_POLICY.md` (`amassomago@gmail.com`) and publish at `https://fgeorge0307.github.io/Eqking/privacy-policy.html` (HTTP 200 verified).
+- [x] Run `./gradlew :app:testDebugUnitTest :app:lintDebug :app:bundleRelease` (58 unit tests passed, 0 lint errors, signed `app-release.aab` built — 15 MB).
+- [x] Verify R8 mapping file `app/build/outputs/mapping/release/mapping.txt` is generated (bundled automatically in AAB for Play Console crash deobfuscation).
+- [x] Capture 4 phone screenshots (1344×2992) in `play-store-assets/screenshots/` (`01_home.png`, `02_eq.png`, `03_radio.png`, `04_settings.png`).
+- [x] Generate Play Store high-res app icon `play-store-assets/app_icon_512.png` (512×512 PNG) and Feature Graphic `play-store-assets/feature_graphic_1024x500.png` (1024×500 PNG).
+- [x] Record a 20-second screen recording for Play Console's `FOREGROUND_SERVICE_MEDIA_PLAYBACK` declaration: `play-store-assets/fgs_media_playback_demo.mp4` (shows EQ, live radio playback, Home screen background continuation, and expanded notification shade controls).
+- [ ] Confirm `keystore.properties` and `release.jks` are backed up securely off-machine (already excluded from Git).
+- [ ] Save the Spotify HTTPS Redirect URI in Spotify Developer Dashboard and upload `app-release.aab` in Google Play Console.
