@@ -18,6 +18,7 @@ object StreamingAuthState {
     private const val KEY_SPOTIFY_TOKEN     = "spotify_access_token"
     private const val KEY_SPOTIFY_REFRESH   = "spotify_refresh_token"
     private const val KEY_SPOTIFY_CLIENT_ID = "spotify_custom_client_id"
+    private const val KEY_SPOTIFY_REDIRECT_URI = "spotify_custom_redirect_uri"
     private const val KEY_TIDAL             = "tidal_connected"
     private const val KEY_TIDAL_CLIENT_ID   = "tidal_custom_client_id"
     private const val KEY_DEEZER            = "deezer_connected"
@@ -33,6 +34,9 @@ object StreamingAuthState {
 
     private val _customSpotifyClientId = MutableStateFlow("")
     val customSpotifyClientId: StateFlow<String> = _customSpotifyClientId
+
+    private val _customSpotifyRedirectUri = MutableStateFlow("")
+    val customSpotifyRedirectUri: StateFlow<String> = _customSpotifyRedirectUri
 
     private val _isTidalConnected = MutableStateFlow(false)
     val isTidalConnected: StateFlow<Boolean> = _isTidalConnected
@@ -58,6 +62,7 @@ object StreamingAuthState {
         _spotifyAccessToken.value    = spotifyToken
         _spotifyRefreshToken.value   = prefs.getString(KEY_SPOTIFY_REFRESH, "") ?: ""
         _customSpotifyClientId.value = prefs.getString(KEY_SPOTIFY_CLIENT_ID, "")?.trim() ?: ""
+        _customSpotifyRedirectUri.value = prefs.getString(KEY_SPOTIFY_REDIRECT_URI, "")?.trim() ?: ""
         _customTidalClientId.value   = prefs.getString(KEY_TIDAL_CLIENT_ID, "")?.trim() ?: ""
         _isTidalConnected.value      = prefs.getBoolean(KEY_TIDAL, false)
         _isDeezerConnected.value     = prefs.getBoolean(KEY_DEEZER, false)
@@ -66,6 +71,10 @@ object StreamingAuthState {
     /** Effective Spotify Client ID: user override in Settings > local.properties BuildConfig. */
     fun effectiveSpotifyClientId(): String =
         _customSpotifyClientId.value.ifBlank { BuildConfig.SPOTIFY_CLIENT_ID }.trim()
+
+    /** Effective Spotify Redirect URI: optional user override > default HTTPS redirect URI. */
+    fun effectiveSpotifyRedirectUri(defaultUri: String): String =
+        _customSpotifyRedirectUri.value.ifBlank { defaultUri }.trim()
 
     /** Effective TIDAL Client ID: user override in Settings > local.properties BuildConfig. */
     fun effectiveTidalClientId(): String =
@@ -76,6 +85,14 @@ object StreamingAuthState {
         _customSpotifyClientId.value = cleaned
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
             putString(KEY_SPOTIFY_CLIENT_ID, cleaned)
+        }
+    }
+
+    fun setCustomSpotifyRedirectUri(context: Context, redirectUri: String) {
+        val cleaned = redirectUri.trim()
+        _customSpotifyRedirectUri.value = cleaned
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_SPOTIFY_REDIRECT_URI, cleaned)
         }
     }
 

@@ -11,9 +11,14 @@ import com.geofelixprimesolution.eqking.audio.MediaPlaybackState
 import com.geofelixprimesolution.eqking.audio.PlaylistItem
 import com.geofelixprimesolution.eqking.audio.StreamingTransportDelegate
 import com.geofelixprimesolution.eqking.network.SpotifyDeviceDto
+import com.geofelixprimesolution.eqking.network.SpotifyErrorEnvelope
+import com.geofelixprimesolution.eqking.network.SpotifyPaging
 import com.geofelixprimesolution.eqking.network.SpotifyPlayOffset
 import com.geofelixprimesolution.eqking.network.SpotifyPlayRequest
+import com.geofelixprimesolution.eqking.network.SpotifyPlaylistDto
+import com.geofelixprimesolution.eqking.network.SpotifyPlaylistItemDto
 import com.geofelixprimesolution.eqking.network.SpotifyRetrofit
+import com.geofelixprimesolution.eqking.network.SpotifyTokenResponse
 import com.geofelixprimesolution.eqking.network.SpotifyTrackDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +36,8 @@ data class SpotifyPlaylist(
     val id: String,
     val name: String,
     val coverUrl: String?,
-    val trackCount: Int
+    val trackCount: Int,
+    val ownerName: String? = null
 )
 
 data class SpotifyConnectDevice(
@@ -42,20 +48,27 @@ data class SpotifyConnectDevice(
 )
 
 /**
- * Industry-standard Spotify Web API + Spotify Connect repository.
+ * Industry-standard Spotify Web API (2026 spec) + Spotify Connect repository.
  *
- * Supports OAuth 2.0 PKCE token exchange & rotation, paginated Liked Songs,
- * Playlist track drill-down, catalog Search, and stay-in-app playback control
- * via the Spotify Connect player endpoints so audio routes through Eqking's
- * global `EqService` DSP without kicking the user out of Eqking.
+ * Supports:
+ * - OAuth 2.0 PKCE token exchange & refresh-token rotation (with 6-month expiry handling)
+ * - Spotify Feb 2026 Web API playlist schema (`items` / `item`) AND legacy (`tracks` / `track`) fallback
+ * - Independent loading of Liked Songs & User Playlists (so one failure never blocks the other)
+ * - Pagination across Liked Songs, Playlists, and Playlist Items
+ * - Catalog Search compliant with Spotify's Feb 2026 Dev Mode `limit = 10` cap
+ * - Stay-in-app Spotify Connect playback control routed through Eqking's global DSP/EQ
  */
 object SpotifyRepository : StreamingTransportDelegate {
 
     private const val TAG = "SpotifyRepository"
     private const val PAGE_SIZE = 50
+    internal const val SEARCH_LIMIT = 10
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var appContext: Context? = null
+
+    private val _userDisplayName = MutableStateFlow<String?>(null)
+    val userDisplayName: StateFlow<String?> = _userDisplayName
 
     private val _tracks = MutableStateFlow<List<LibraryTrack>>(emptyList())
     val tracks: StateFlow<List<LibraryTrack>> = _tracks
@@ -84,14 +97,29 @@ object SpotifyRepository : StreamingTransportDelegate {
     private val _isLoadingMore = MutableStateFlow(false)
     val isLoadingMore: StateFlow<Boolean> = _isLoadingMore
 
+    private val _isLoadingMorePlaylists = MutableStateFlow(false)
+    val isLoadingMorePlaylists: StateFlow<Boolean> = _isLoadingMorePlaylists
+
     private val _isPlaylistLoading = MutableStateFlow(false)
     val isPlaylistLoading: StateFlow<Boolean> = _isPlaylistLoading
+
+    private val _isLoadingMorePlaylistTracks = MutableStateFlow(false)
+    val isLoadingMorePlaylistTracks: StateFlow<Boolean> = _isLoadingMorePlaylistTracks
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching
 
     private val _hasMoreTracks = MutableStateFlow(false)
     val hasMoreTracks: StateFlow<Boolean> = _hasMoreTracks
+
+    private val _hasMorePlaylists = MutableStateFlow(false)
+    val hasMorePlaylists: StateFlow<Boolean> = _hasMorePlaylists
+
+    private val _hasMorePlaylistTracks = MutableStateFlow(false)
+    val hasMorePlaylistTracks: StateFlow<Boolean> = _hasMorePlaylistTracks
+
+    private var playlistNextOffset: Int = 0
+    private var activePlaylistNextOffset: Int = 0
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage
@@ -107,10 +135,10 @@ object SpotifyRepository : StreamingTransportDelegate {
     // ─── Auth & Library Loading ───────────────────────────────────────────────
 
     fun reportAuthError(error: String) {
-        _errorMessage.value = if (error == "access_denied") {
-            "Spotify sign-in was cancelled."
-        } else {
-            "Spotify sign-in failed: $error"
+        _errorMessage.value = when (error) {
+            "access_denied" -> "Spotify sign-in was cancelled."
+            "state_mismatch" -> "Spotify sign-in session did not match. Please tap Sign In again."
+            else -> "Spotify sign-in failed: $error"
         }
     }
 
@@ -121,7 +149,7 @@ object SpotifyRepository : StreamingTransportDelegate {
 
     /**
      * Exchange the OAuth auth code for an access token (PKCE), persist it,
-     * then immediately load the user's library & available Connect devices.
+     * then immediately load the user's playlists, Liked Songs & available Connect devices.
      */
     suspend fun exchangeTokenAndLoad(context: Context, authCode: String) {
         appContext = context.applicationContext
@@ -133,66 +161,112 @@ object SpotifyRepository : StreamingTransportDelegate {
                 _errorMessage.value = "Session verifier expired. Please tap Sign In again."
                 return
             }
-            val response = SpotifyRetrofit.auth.exchangeCode(
+            val redirectUri = SpotifyManager.getLastUsedRedirectUri(context)
+            val httpResponse = SpotifyRetrofit.auth.exchangeCode(
                 grantType    = "authorization_code",
                 code         = authCode,
-                redirectUri  = SpotifyManager.REDIRECT_URI,
+                redirectUri  = redirectUri,
                 clientId     = SpotifyManager.resolvedClientId(),
                 codeVerifier = codeVerifier
             )
-            if (response.error != null || response.accessToken.isEmpty()) {
-                val detail = response.errorDescription ?: response.error ?: "Empty token"
+            if (!httpResponse.isSuccessful) {
+                val rawErr = httpResponse.errorBody()?.string()
+                val tokenErr = parseTokenError(rawErr)
+                Log.e(TAG, "exchangeCode HTTP ${httpResponse.code()}: ${tokenErr ?: rawErr}")
+                _errorMessage.value = if (!tokenErr.isNullOrBlank()) {
+                    "Spotify login failed: $tokenErr"
+                } else {
+                    describeSpotifyHttpError(httpResponse.code())
+                }
+                return
+            }
+            val response = httpResponse.body()
+            if (response == null || response.error != null || response.accessToken.isEmpty()) {
+                val detail = response?.errorDescription ?: response?.error ?: "Empty token"
                 Log.e(TAG, "Token exchange error: $detail")
                 _errorMessage.value = "Spotify login failed: $detail"
                 return
             }
+            SpotifyManager.clearPendingAuthSession(context)
             StreamingAuthState.setSpotifyToken(context, response.accessToken, response.refreshToken)
             StreamingAuthState.setSpotifyConnected(context, true)
             loadLibrary(context, response.accessToken)
         } catch (e: HttpException) {
-            Log.e(TAG, "exchangeTokenAndLoad HTTP ${e.code()}: ${e.message()}")
-            _errorMessage.value = describeSpotifyHttpError(e.code())
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            Log.e(TAG, "exchangeTokenAndLoad HTTP ${e.code()}: ${detail ?: e.message()}")
+            _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
         } catch (e: Exception) {
             Log.e(TAG, "exchangeTokenAndLoad failed: ${e.message}")
             _errorMessage.value = "Network error signing in to Spotify. Check your connection."
         }
     }
 
-    /** Load first page of Liked Songs + Playlists + Connect devices. */
+    /**
+     * Load user profile, first page of Liked Songs, first page of Playlists, and Connect devices.
+     * Liked Songs and Playlists are fetched independently so an issue on one endpoint never hides the other.
+     */
     suspend fun loadLibrary(context: Context, token: String = StreamingAuthState.spotifyAccessToken.value) {
         appContext = context.applicationContext
         if (token.isEmpty()) return
         _isLoading.value = true
         _errorMessage.value = null
         try {
-            val savedResponse = withValidToken(context) { auth ->
-                SpotifyRetrofit.api.getSavedTracks(auth, limit = PAGE_SIZE, offset = 0)
-            }
-            albumArtCache.clear()
-            val mappedTracks = savedResponse.items.mapNotNull { it.track?.toLibraryTrack() }
-            _tracks.value = mappedTracks
-            _hasMoreTracks.value = savedResponse.next != null && mappedTracks.size < savedResponse.total
-
-            val playlistsResponse = withValidToken(context) { auth ->
-                SpotifyRetrofit.api.getPlaylists(auth, limit = PAGE_SIZE, offset = 0)
-            }
-            _playlists.value = playlistsResponse.items.map { pl ->
-                SpotifyPlaylist(
-                    id         = pl.id,
-                    name       = pl.name,
-                    coverUrl   = pl.images?.firstOrNull()?.url,
-                    trackCount = pl.tracks.total
-                )
+            // 1. User profile (best-effort)
+            runCatching {
+                val profile = withValidToken(context) { auth ->
+                    SpotifyRetrofit.api.getCurrentUserProfile(auth)
+                }
+                _userDisplayName.value = profile.displayName?.takeIf { it.isNotBlank() } ?: profile.id.takeIf { it.isNotBlank() }
             }
 
-            // Refresh available Connect devices best-effort
+            // 2. Liked Songs (independent)
+            var tracksError: Throwable? = null
+            try {
+                val savedResponse = withValidToken(context) { auth ->
+                    SpotifyRetrofit.api.getSavedTracks(auth, limit = PAGE_SIZE, offset = 0)
+                }
+                albumArtCache.clear()
+                val mappedTracks = savedResponse.items.mapNotNull { it.track?.toLibraryTrack() }
+                _tracks.value = mappedTracks
+                _hasMoreTracks.value = savedResponse.next != null && mappedTracks.size < savedResponse.total
+            } catch (e: Throwable) {
+                tracksError = e
+                Log.w(TAG, "getSavedTracks failed: ${e.message}")
+            }
+
+            // 3. User Playlists (independent — still runs even if Liked Songs failed)
+            var playlistsError: Throwable? = null
+            try {
+                val playlistsResponse = withValidToken(context) { auth ->
+                    SpotifyRetrofit.api.getPlaylists(auth, limit = PAGE_SIZE, offset = 0)
+                }
+                val mappedPlaylists = playlistsResponse.items
+                    .filter { it.id.isNotBlank() }
+                    .map { it.toDomainPlaylist() }
+                _playlists.value = mappedPlaylists
+                playlistNextOffset = playlistsResponse.items.size
+                _hasMorePlaylists.value = playlistsResponse.next != null && playlistNextOffset < playlistsResponse.total
+            } catch (e: Throwable) {
+                playlistsError = e
+                Log.w(TAG, "getPlaylists failed: ${e.message}")
+            }
+
+            // Surface actionable error only if BOTH failed or the user was disconnected (401)
+            val primaryError = when {
+                tracksError != null && playlistsError != null -> playlistsError
+                !StreamingAuthState.isSpotifyConnected.value -> tracksError ?: playlistsError
+                else -> null
+            }
+            if (primaryError != null) {
+                reportThrowableError(primaryError, "Unable to sync Spotify library. Check your connection and retry.")
+            } else if (tracksError != null && _playlists.value.isNotEmpty()) {
+                _playbackNotice.value = "Playlists synced, but Liked Songs could not be loaded right now."
+            } else if (playlistsError != null && _tracks.value.isNotEmpty()) {
+                _playbackNotice.value = "Liked Songs synced, but Playlists could not be loaded right now."
+            }
+
+            // 4. Refresh available Connect devices best-effort
             runCatching { refreshDevices(context) }
-        } catch (e: HttpException) {
-            Log.e(TAG, "loadLibrary HTTP ${e.code()}: ${e.message()}")
-            _errorMessage.value = describeSpotifyHttpError(e.code())
-        } catch (e: Exception) {
-            Log.e(TAG, "loadLibrary failed: ${e.message}")
-            _errorMessage.value = "Unable to sync Spotify library. Check your connection and retry."
         } finally {
             _isLoading.value = false
         }
@@ -212,11 +286,37 @@ object SpotifyRepository : StreamingTransportDelegate {
             _tracks.value = (_tracks.value + added).distinctBy { it.uri.toString() }
             _hasMoreTracks.value = page.next != null && _tracks.value.size < page.total
         } catch (e: HttpException) {
-            _errorMessage.value = describeSpotifyHttpError(e.code())
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
         } catch (e: Exception) {
             Log.e(TAG, "loadMoreTracks failed: ${e.message}")
         } finally {
             _isLoadingMore.value = false
+        }
+    }
+
+    /** Load the next page of User Playlists. */
+    suspend fun loadMorePlaylists(context: Context) {
+        if (_isLoadingMorePlaylists.value || !_hasMorePlaylists.value) return
+        appContext = context.applicationContext
+        _isLoadingMorePlaylists.value = true
+        try {
+            val page = withValidToken(context) { auth ->
+                SpotifyRetrofit.api.getPlaylists(auth, limit = PAGE_SIZE, offset = playlistNextOffset)
+            }
+            val added = page.items
+                .filter { it.id.isNotBlank() }
+                .map { it.toDomainPlaylist() }
+            _playlists.value = (_playlists.value + added).distinctBy { it.id }
+            playlistNextOffset += page.items.size
+            _hasMorePlaylists.value = page.next != null && playlistNextOffset < page.total
+        } catch (e: HttpException) {
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
+        } catch (e: Exception) {
+            Log.e(TAG, "loadMorePlaylists failed: ${e.message}")
+        } finally {
+            _isLoadingMorePlaylists.value = false
         }
     }
 
@@ -225,28 +325,104 @@ object SpotifyRepository : StreamingTransportDelegate {
         appContext = context.applicationContext
         _activePlaylist.value = playlist
         _playlistTracks.value = emptyList()
+        _hasMorePlaylistTracks.value = false
+        activePlaylistNextOffset = 0
         _isPlaylistLoading.value = true
         _errorMessage.value = null
+        _playbackNotice.value = null
         try {
-            val response = withValidToken(context) { auth ->
-                SpotifyRetrofit.api.getPlaylistTracks(auth, playlist.id, limit = PAGE_SIZE, offset = 0)
+            val response = fetchPlaylistItemsPage(context, playlist.id, offset = 0)
+            val mapped = response.items.mapNotNull { entry ->
+                if (entry.isLocal) return@mapNotNull null
+                entry.resolvedTrack?.takeUnless { it.isLocal }?.toLibraryTrack()
             }
-            _playlistTracks.value = response.items.mapNotNull { it.track?.toLibraryTrack() }
+            _playlistTracks.value = mapped
+            activePlaylistNextOffset = response.items.size
+            _hasMorePlaylistTracks.value = response.next != null && activePlaylistNextOffset < response.total
         } catch (e: HttpException) {
-            _errorMessage.value = describeSpotifyHttpError(e.code())
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            if (e.code() == 403) {
+                _playbackNotice.value =
+                    "Spotify restricts reading tracks for playlists you don't own or collaborate on. Tap Play to stream via Spotify Connect, or open it in Spotify."
+            } else {
+                _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
+            }
         } catch (e: Exception) {
+            Log.e(TAG, "openPlaylist failed for ${playlist.id}: ${e.message}")
             _errorMessage.value = "Failed to load tracks for ${playlist.name}."
         } finally {
             _isPlaylistLoading.value = false
         }
     }
 
+    /** Load the next page of tracks for the currently open playlist. */
+    suspend fun loadMorePlaylistTracks(context: Context) {
+        val playlist = _activePlaylist.value ?: return
+        if (_isLoadingMorePlaylistTracks.value || !_hasMorePlaylistTracks.value) return
+        appContext = context.applicationContext
+        _isLoadingMorePlaylistTracks.value = true
+        try {
+            val response = fetchPlaylistItemsPage(context, playlist.id, offset = activePlaylistNextOffset)
+            val added = response.items.mapNotNull { entry ->
+                if (entry.isLocal) return@mapNotNull null
+                entry.resolvedTrack?.takeUnless { it.isLocal }?.toLibraryTrack()
+            }
+            _playlistTracks.value = (_playlistTracks.value + added).distinctBy { it.uri.toString() }
+            activePlaylistNextOffset += response.items.size
+            _hasMorePlaylistTracks.value = response.next != null && activePlaylistNextOffset < response.total
+        } catch (e: HttpException) {
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
+        } catch (e: Exception) {
+            Log.e(TAG, "loadMorePlaylistTracks failed: ${e.message}")
+        } finally {
+            _isLoadingMorePlaylistTracks.value = false
+        }
+    }
+
+    /**
+     * Calls Spotify's Feb 2026 `/v1/playlists/{id}/items` endpoint first, and falls back
+     * to `/v1/playlists/{id}/tracks` only if HTTP 404 is returned.
+     */
+    private suspend fun fetchPlaylistItemsPage(
+        context: Context,
+        playlistId: String,
+        offset: Int
+    ): SpotifyPaging<SpotifyPlaylistItemDto> {
+        return try {
+            withValidToken(context) { auth ->
+                SpotifyRetrofit.api.getPlaylistItems(
+                    auth = auth,
+                    playlistId = playlistId,
+                    limit = PAGE_SIZE,
+                    offset = offset
+                )
+            }
+        } catch (e: HttpException) {
+            if (e.code() == 404) {
+                Log.i(TAG, "/items returned 404 for playlist $playlistId — falling back to /tracks")
+                withValidToken(context) { auth ->
+                    SpotifyRetrofit.api.getPlaylistTracks(
+                        auth = auth,
+                        playlistId = playlistId,
+                        limit = PAGE_SIZE,
+                        offset = offset
+                    )
+                }
+            } else {
+                throw e
+            }
+        }
+    }
+
     fun closePlaylist() {
         _activePlaylist.value = null
         _playlistTracks.value = emptyList()
+        _hasMorePlaylistTracks.value = false
+        activePlaylistNextOffset = 0
     }
 
-    /** Search the Spotify catalog in-app. */
+    /** Search the Spotify catalog in-app (uses `limit = 10` per Feb 2026 Web API spec). */
     suspend fun search(context: Context, query: String) {
         appContext = context.applicationContext
         val trimmed = query.trim()
@@ -257,11 +433,12 @@ object SpotifyRepository : StreamingTransportDelegate {
         _isSearching.value = true
         try {
             val response = withValidToken(context) { auth ->
-                SpotifyRetrofit.api.searchTracks(auth, query = trimmed, limit = 25)
+                SpotifyRetrofit.api.searchTracks(auth, query = trimmed, limit = SEARCH_LIMIT)
             }
             _searchResults.value = response.tracks?.items?.mapNotNull { it.toLibraryTrack() } ?: emptyList()
         } catch (e: HttpException) {
-            _errorMessage.value = describeSpotifyHttpError(e.code())
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            _errorMessage.value = describeSpotifyHttpError(e.code(), detail)
         } catch (e: Exception) {
             Log.e(TAG, "search failed: ${e.message}")
         } finally {
@@ -392,6 +569,7 @@ object SpotifyRepository : StreamingTransportDelegate {
                     syncConnectPlaybackState(context)
                 }
             } else {
+                val detail = parseSpotifyApiErrorMessage(response.errorBody()?.string())
                 when (response.code()) {
                     404 -> {
                         _playbackNotice.value =
@@ -402,13 +580,16 @@ object SpotifyRepository : StreamingTransportDelegate {
                             "In-app Spotify Connect control requires Spotify Premium (or re-sign in to grant playback scopes)."
                     }
                     else -> {
-                        _playbackNotice.value = "Spotify Connect returned HTTP ${response.code()}."
+                        _playbackNotice.value = detail
+                            ?.let { "Spotify Connect error (HTTP ${response.code()}): $it" }
+                            ?: "Spotify Connect returned HTTP ${response.code()}."
                     }
                 }
-                Log.w(TAG, "Spotify Connect play returned HTTP ${response.code()} for $fallbackUri")
+                Log.w(TAG, "Spotify Connect play returned HTTP ${response.code()} ($detail) for $fallbackUri")
             }
         } catch (e: HttpException) {
-            _playbackNotice.value = describeSpotifyHttpError(e.code())
+            val detail = parseSpotifyApiErrorMessage(e.response()?.errorBody()?.string())
+            _playbackNotice.value = describeSpotifyHttpError(e.code(), detail)
         } catch (e: Exception) {
             Log.e(TAG, "executeConnectPlay failed: ${e.message}")
             _playbackNotice.value = "Could not reach Spotify Connect. Check your connection."
@@ -569,13 +750,19 @@ object SpotifyRepository : StreamingTransportDelegate {
             return null
         }
         return try {
-            val response = SpotifyRetrofit.auth.refreshToken(
+            val httpResponse = SpotifyRetrofit.auth.refreshToken(
                 grantType    = "refresh_token",
                 refreshToken = refreshToken,
                 clientId     = SpotifyManager.resolvedClientId()
             )
-            if (response.error != null || response.accessToken.isEmpty()) {
-                Log.e(TAG, "Refresh token error: ${response.error}")
+            if (!httpResponse.isSuccessful) {
+                val raw = httpResponse.errorBody()?.string()
+                Log.e(TAG, "Refresh token HTTP ${httpResponse.code()}: ${parseTokenError(raw) ?: raw}")
+                return null
+            }
+            val response = httpResponse.body()
+            if (response == null || response.error != null || response.accessToken.isEmpty()) {
+                Log.e(TAG, "Refresh token error: ${response?.errorDescription ?: response?.error}")
                 null
             } else {
                 val newRefresh = response.refreshToken ?: refreshToken
@@ -588,19 +775,40 @@ object SpotifyRepository : StreamingTransportDelegate {
         }
     }
 
+    private fun reportThrowableError(t: Throwable, fallback: String) {
+        if (t is HttpException) {
+            val detail = parseSpotifyApiErrorMessage(t.response()?.errorBody()?.string())
+            Log.e(TAG, "Spotify HTTP ${t.code()}: ${detail ?: t.message()}")
+            _errorMessage.value = describeSpotifyHttpError(t.code(), detail)
+        } else {
+            Log.e(TAG, "Spotify request failed: ${t.message}")
+            _errorMessage.value = fallback
+        }
+    }
+
+    private fun SpotifyPlaylistDto.toDomainPlaylist(): SpotifyPlaylist = SpotifyPlaylist(
+        id         = id,
+        name       = name.ifBlank { "Untitled Playlist" },
+        coverUrl   = images?.firstOrNull()?.url?.takeIf { it.isNotBlank() },
+        trackCount = resolvedTrackCount,
+        ownerName  = owner?.displayName?.takeIf { it.isNotBlank() } ?: owner?.id?.takeIf { it.isNotBlank() }
+    )
+
     private fun SpotifyTrackDto.toLibraryTrack(): LibraryTrack? {
-        if (id.isEmpty()) return null
-        val albumKey = album.id.hashCode().toLong()
-        album.images.firstOrNull()?.url?.takeIf { it.isNotBlank() }?.let {
+        val trackId = id?.takeIf { it.isNotBlank() } ?: return null
+        if (isLocal || name.isBlank()) return null
+        val safeAlbum = album
+        val albumKey = (safeAlbum?.id ?: trackId).hashCode().toLong()
+        safeAlbum?.images?.firstOrNull()?.url?.takeIf { it.isNotBlank() }?.let {
             albumArtCache[albumKey] = it
         }
         return LibraryTrack(
-            id         = id.hashCode().toLong(),
+            id         = trackId.hashCode().toLong(),
             title      = name,
-            artist     = artists.joinToString(", ") { it.name },
+            artist     = artists?.joinToString(", ") { it.name }?.ifBlank { "Unknown Artist" } ?: "Unknown Artist",
             albumId    = albumKey,
-            album      = album.name,
-            uri        = spotifyUri.ifEmpty { "spotify:track:$id" }.toUri(),
+            album      = safeAlbum?.name.orEmpty(),
+            uri        = spotifyUri.ifEmpty { "spotify:track:$trackId" }.toUri(),
             durationMs = durationMs
         )
     }
@@ -616,12 +824,32 @@ object SpotifyRepository : StreamingTransportDelegate {
         )
     }
 
-    internal fun describeSpotifyHttpError(code: Int): String = when (code) {
-        401 -> "Spotify session expired. Please sign in again."
-        403 -> "Spotify denied access (HTTP 403). If using Development Mode, add your Spotify email to the Developer Dashboard allowlist—or enter your own Client ID in Settings."
-        404 -> "No active Spotify Connect device found. Open Spotify once on this phone or speaker."
-        429 -> "Spotify rate limit reached. Please wait a moment and retry."
-        else -> "Spotify API error (HTTP $code)."
+    internal fun parseTokenError(rawJson: String?): String? {
+        if (rawJson.isNullOrBlank()) return null
+        return runCatching {
+            val parsed = SpotifyRetrofit.gson.fromJson(rawJson, SpotifyTokenResponse::class.java)
+            parsed?.errorDescription?.takeIf { it.isNotBlank() } ?: parsed?.error?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    internal fun parseSpotifyApiErrorMessage(rawJson: String?): String? {
+        if (rawJson.isNullOrBlank()) return null
+        return runCatching {
+            val envelope = SpotifyRetrofit.gson.fromJson(rawJson, SpotifyErrorEnvelope::class.java)
+            envelope?.error?.message?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: parseTokenError(rawJson)
+    }
+
+    internal fun describeSpotifyHttpError(code: Int, serverMessage: String? = null): String {
+        val suffix = serverMessage?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return when (code) {
+            400 -> "Spotify rejected the request (HTTP 400)$suffix. Verify your Client ID and Redirect URI in Spotify settings."
+            401 -> "Spotify session expired. Please sign in again."
+            403 -> "Spotify denied access (HTTP 403)$suffix. If using Development Mode, add your Spotify email to the Developer Dashboard allowlist—or enter your own Client ID in Settings."
+            404 -> "No active Spotify Connect device found. Open Spotify once on this phone or speaker."
+            429 -> "Spotify rate limit reached. Please wait a moment and retry."
+            else -> "Spotify API error (HTTP $code)$suffix."
+        }
     }
 
     private suspend fun loadArtworkBitmap(url: String?): Bitmap? = withContext(Dispatchers.IO) {
@@ -639,16 +867,21 @@ object SpotifyRepository : StreamingTransportDelegate {
 
     fun clear() {
         MediaPlaybackState.clearStreamingDelegate(this)
-        _tracks.value          = emptyList()
-        _playlists.value       = emptyList()
-        _activePlaylist.value  = null
-        _playlistTracks.value  = emptyList()
-        _searchResults.value   = emptyList()
-        _devices.value         = emptyList()
-        _selectedDeviceId.value = null
-        _hasMoreTracks.value   = false
-        _errorMessage.value    = null
-        _playbackNotice.value  = null
+        _userDisplayName.value         = null
+        _tracks.value                  = emptyList()
+        _playlists.value               = emptyList()
+        _activePlaylist.value          = null
+        _playlistTracks.value          = emptyList()
+        _searchResults.value           = emptyList()
+        _devices.value                 = emptyList()
+        _selectedDeviceId.value        = null
+        _hasMoreTracks.value           = false
+        _hasMorePlaylists.value        = false
+        _hasMorePlaylistTracks.value   = false
+        playlistNextOffset             = 0
+        activePlaylistNextOffset       = 0
+        _errorMessage.value            = null
+        _playbackNotice.value          = null
         albumArtCache.clear()
     }
 }

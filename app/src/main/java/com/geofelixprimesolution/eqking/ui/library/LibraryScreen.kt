@@ -205,7 +205,7 @@ fun LibraryScreen(
             val token = StreamingAuthState.spotifyAccessToken.value
             if (token.isEmpty()) {
                 StreamingAuthState.setSpotifyConnected(context, false)
-            } else if (SpotifyRepository.tracks.value.isEmpty() && !SpotifyRepository.isLoading.value) {
+            } else if (SpotifyRepository.tracks.value.isEmpty() && SpotifyRepository.playlists.value.isEmpty() && !SpotifyRepository.isLoading.value) {
                 SpotifyRepository.loadLibrary(context, token)
             }
         }
@@ -835,13 +835,26 @@ fun PlaylistsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var selectedSpotifyPlaylist by remember { mutableStateOf<SpotifyPlaylist?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     if (selectedPlaylist != null) {
         PlaylistDetailScreen(
             playlist = selectedPlaylist!!,
             libraryViewModel = libraryViewModel,
             onBack = { selectedPlaylist = null }
+        )
+        return
+    }
+
+    if (selectedSpotifyPlaylist != null) {
+        SpotifyLibraryPlaylistDetailScreen(
+            playlist = selectedSpotifyPlaylist!!,
+            onBack = {
+                SpotifyRepository.closePlaylist()
+                selectedSpotifyPlaylist = null
+            }
         )
         return
     }
@@ -926,16 +939,9 @@ fun PlaylistsScreen(
                                     .fillMaxWidth()
                                     .padding(vertical = 12.dp)
                                     .clickable {
-                                        val uri = "spotify:playlist:${playlist.id}".toUri()
-                                        try {
-                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
-                                        } catch (e: Exception) {
-                                            context.startActivity(
-                                                android.content.Intent(
-                                                    android.content.Intent.ACTION_VIEW,
-                                                    "https://open.spotify.com/playlist/${playlist.id}".toUri()
-                                                )
-                                            )
+                                        selectedSpotifyPlaylist = playlist
+                                        scope.launch {
+                                            SpotifyRepository.openPlaylist(context, playlist)
                                         }
                                     },
                                 verticalAlignment = Alignment.CenterVertically
@@ -958,7 +964,7 @@ fun PlaylistsScreen(
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(playlist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("Spotify · ${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = Color(0xFF1DB954), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Spotify · ${playlist.trackCount} songs • Tap to browse", style = MaterialTheme.typography.bodySmall, color = Color(0xFF1DB954), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1479,6 +1485,173 @@ fun ArtistDetailScreen(
                     )
                     IconButton(onClick = { onTrackAddClick(track) }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "More")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyLibraryPlaylistDetailScreen(
+    playlist: SpotifyPlaylist,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val spotifyGreen = Color(0xFF1DB954)
+    val playlistTracks by SpotifyRepository.playlistTracks.collectAsState()
+    val isLoading by SpotifyRepository.isPlaylistLoading.collectAsState()
+    val hasMore by SpotifyRepository.hasMorePlaylistTracks.collectAsState()
+    val isLoadingMore by SpotifyRepository.isLoadingMorePlaylistTracks.collectAsState()
+    val notice by SpotifyRepository.playbackNotice.collectAsState()
+    val error by SpotifyRepository.errorMessage.collectAsState()
+
+    val backState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = backState,
+        isBackEnabled = true,
+        onBackCompleted = onBack
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(spotifyGreen.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!playlist.coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = playlist.coverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null, tint = spotifyGreen)
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "Spotify · ${playlist.trackCount} songs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = spotifyGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = { scope.launch { SpotifyRepository.playPlaylistInApp(context, playlist) } },
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = RoundedCornerShape(50.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = spotifyGreen),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Play", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        val bannerText = notice ?: error
+        if (!bannerText.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = spotifyGreen.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        LazyColumn(
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 100.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (isLoading) {
+                item(key = "sp_lib_pl_loading", contentType = "loading") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(color = spotifyGreen, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Loading Spotify playlist…", color = spotifyGreen)
+                    }
+                }
+            } else if (playlistTracks.isEmpty()) {
+                item(key = "sp_lib_pl_empty", contentType = "empty") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "No tracks available to display in-app for this playlist.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(
+                            onClick = { SpotifyRepository.openExternalUri(context, "spotify:playlist:${playlist.id}") },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open in Spotify", color = spotifyGreen, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                items(playlistTracks, key = { "sp_lib_plt_${it.uri}" }, contentType = { "spotify_track" }) { track ->
+                    SpotifyTrackRow(
+                        track = track,
+                        queue = playlistTracks,
+                        context = context,
+                        onTrackAddClick = {}
+                    )
+                }
+                if (hasMore) {
+                    item(key = "sp_lib_pl_more", contentType = "load_more") {
+                        OutlinedButton(
+                            onClick = { scope.launch { SpotifyRepository.loadMorePlaylistTracks(context) } },
+                            enabled = !isLoadingMore,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                if (isLoadingMore) "Loading more tracks…" else "Load More Tracks",
+                                color = spotifyGreen
+                            )
+                        }
                     }
                 }
             }

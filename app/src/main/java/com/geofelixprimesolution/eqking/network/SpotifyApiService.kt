@@ -1,28 +1,51 @@
 package com.geofelixprimesolution.eqking.network
 
+import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.*
 
-// ─── Token ───────────────────────────────────────────────────────────────────
+// ─── Token & Error DTOs ──────────────────────────────────────────────────────
 
 data class SpotifyTokenResponse(
     @SerializedName("access_token")      val accessToken: String   = "",
     @SerializedName("token_type")        val tokenType: String     = "",
     @SerializedName("expires_in")        val expiresIn: Int        = 3600,
     @SerializedName("refresh_token")     val refreshToken: String? = null,
+    @SerializedName("scope")             val scope: String?        = null,
     @SerializedName("error")             val error: String?        = null,
     @SerializedName("error_description") val errorDescription: String? = null
 )
 
-// ─── Web API DTOs ─────────────────────────────────────────────────────────────
+data class SpotifyErrorDetail(
+    @SerializedName("status")  val status: Int = 0,
+    @SerializedName("message") val message: String? = null,
+    @SerializedName("reason")  val reason: String? = null
+)
+
+data class SpotifyErrorEnvelope(
+    @SerializedName("error") val error: SpotifyErrorDetail? = null
+)
+
+// ─── Web API DTOs (Compatible with both Feb 2026 Dev Mode & Extended Quota) ──
 
 data class SpotifyImage(
     @SerializedName("url")    val url: String  = "",
     @SerializedName("height") val height: Int? = null,
     @SerializedName("width")  val width: Int?  = null
+)
+
+data class SpotifyUserProfileDto(
+    @SerializedName("id")           val id: String = "",
+    @SerializedName("display_name") val displayName: String? = null,
+    @SerializedName("images")       val images: List<SpotifyImage>? = null
+)
+
+data class SpotifyOwnerDto(
+    @SerializedName("id")           val id: String = "",
+    @SerializedName("display_name") val displayName: String? = null
 )
 
 data class SpotifyArtistDto(
@@ -31,35 +54,62 @@ data class SpotifyArtistDto(
 )
 
 data class SpotifyAlbumDto(
-    @SerializedName("id")     val id: String               = "",
-    @SerializedName("name")   val name: String             = "",
-    @SerializedName("images") val images: List<SpotifyImage> = emptyList()
+    @SerializedName("id")     val id: String                = "",
+    @SerializedName("name")   val name: String              = "",
+    @SerializedName("images") val images: List<SpotifyImage>? = null
 )
 
 data class SpotifyTrackDto(
-    @SerializedName("id")          val id: String                = "",
-    @SerializedName("name")        val name: String              = "",
-    @SerializedName("artists")     val artists: List<SpotifyArtistDto> = emptyList(),
-    @SerializedName("album")       val album: SpotifyAlbumDto    = SpotifyAlbumDto(),
-    @SerializedName("uri")         val spotifyUri: String        = "",
-    @SerializedName("preview_url") val previewUrl: String?       = null,
-    @SerializedName("duration_ms") val durationMs: Long          = 0L
+    @SerializedName("id")          val id: String?                  = null,
+    @SerializedName("name")        val name: String                 = "",
+    @SerializedName("artists")     val artists: List<SpotifyArtistDto>? = null,
+    @SerializedName("album")       val album: SpotifyAlbumDto?      = null,
+    @SerializedName("uri")         val spotifyUri: String           = "",
+    @SerializedName("preview_url") val previewUrl: String?          = null,
+    @SerializedName("duration_ms") val durationMs: Long             = 0L,
+    @SerializedName("is_local")    val isLocal: Boolean             = false,
+    @SerializedName("type")        val type: String                 = "track"
 )
 
 data class SpotifySavedTrackDto(
     @SerializedName("track") val track: SpotifyTrackDto? = null
 )
 
+/**
+ * Playlist item entry supporting BOTH:
+ * - Spotify Feb 2026 Web API (`GET /v1/playlists/{id}/items`), where the nested object is `item`
+ * - Legacy / Extended Quota Web API (`GET /v1/playlists/{id}/tracks`), where the nested object is `track`
+ */
+data class SpotifyPlaylistItemDto(
+    @SerializedName("item")     val item: SpotifyTrackDto?  = null,
+    @SerializedName("track")    val track: SpotifyTrackDto? = null,
+    @SerializedName("is_local") val isLocal: Boolean        = false
+) {
+    val resolvedTrack: SpotifyTrackDto?
+        get() = item ?: track
+}
+
 data class SpotifyPlaylistTracksRef(
     @SerializedName("total") val total: Int = 0
 )
 
+/**
+ * Playlist object supporting BOTH:
+ * - Spotify Feb 2026 Web API (`items.total`)
+ * - Legacy / Extended Quota Web API (`tracks.total`)
+ */
 data class SpotifyPlaylistDto(
-    @SerializedName("id")     val id: String                       = "",
-    @SerializedName("name")   val name: String                     = "",
-    @SerializedName("images") val images: List<SpotifyImage>?      = null,
-    @SerializedName("tracks") val tracks: SpotifyPlaylistTracksRef = SpotifyPlaylistTracksRef()
-)
+    @SerializedName("id")            val id: String                     = "",
+    @SerializedName("name")          val name: String                   = "",
+    @SerializedName("images")        val images: List<SpotifyImage>?    = null,
+    @SerializedName("items")         val items: SpotifyPlaylistTracksRef? = null,
+    @SerializedName("tracks")        val tracks: SpotifyPlaylistTracksRef? = null,
+    @SerializedName("owner")         val owner: SpotifyOwnerDto?        = null,
+    @SerializedName("collaborative") val collaborative: Boolean         = false
+) {
+    val resolvedTrackCount: Int
+        get() = items?.total ?: tracks?.total ?: 0
+}
 
 data class SpotifyPaging<T>(
     @SerializedName("items")  val items: List<T> = emptyList(),
@@ -119,7 +169,7 @@ interface SpotifyAuthApi {
         @Field("redirect_uri")  redirectUri: String,
         @Field("client_id")     clientId: String,
         @Field("code_verifier") codeVerifier: String
-    ): SpotifyTokenResponse
+    ): Response<SpotifyTokenResponse>
 
     @FormUrlEncoded
     @POST("api/token")
@@ -127,10 +177,15 @@ interface SpotifyAuthApi {
         @Field("grant_type")    grantType: String,
         @Field("refresh_token") refreshToken: String,
         @Field("client_id")     clientId: String
-    ): SpotifyTokenResponse
+    ): Response<SpotifyTokenResponse>
 }
 
 interface SpotifyWebApi {
+    @GET("v1/me")
+    suspend fun getCurrentUserProfile(
+        @Header("Authorization") auth: String
+    ): SpotifyUserProfileDto
+
     @GET("v1/me/tracks")
     suspend fun getSavedTracks(
         @Header("Authorization") auth: String,
@@ -145,20 +200,34 @@ interface SpotifyWebApi {
         @Query("offset")         offset: Int = 0
     ): SpotifyPaging<SpotifyPlaylistDto>
 
+    /** Spotify Feb 2026 Web API primary playlist items endpoint. */
+    @GET("v1/playlists/{id}/items")
+    suspend fun getPlaylistItems(
+        @Header("Authorization")   auth: String,
+        @Path("id")                playlistId: String,
+        @Query("limit")            limit: Int = 50,
+        @Query("offset")           offset: Int = 0,
+        @Query("additional_types") additionalTypes: String = "track"
+    ): SpotifyPaging<SpotifyPlaylistItemDto>
+
+    /** Legacy fallback endpoint for Extended Quota apps if `/items` is unavailable. */
     @GET("v1/playlists/{id}/tracks")
     suspend fun getPlaylistTracks(
-        @Header("Authorization") auth: String,
-        @Path("id")              playlistId: String,
-        @Query("limit")          limit: Int = 50,
-        @Query("offset")         offset: Int = 0
-    ): SpotifyPaging<SpotifySavedTrackDto>
+        @Header("Authorization")   auth: String,
+        @Path("id")                playlistId: String,
+        @Query("limit")            limit: Int = 50,
+        @Query("offset")           offset: Int = 0,
+        @Query("additional_types") additionalTypes: String = "track"
+    ): SpotifyPaging<SpotifyPlaylistItemDto>
 
+    /** Spotify Feb 2026 Web API caps Search `limit` to 10 in Development Mode. */
     @GET("v1/search")
     suspend fun searchTracks(
         @Header("Authorization") auth: String,
         @Query("q")              query: String,
         @Query("type")           type: String = "track",
-        @Query("limit")          limit: Int = 25
+        @Query("limit")          limit: Int = 10,
+        @Query("offset")         offset: Int = 0
     ): SpotifySearchResponse
 
     // ── Spotify Connect Playback Control ──────────────────────────────────────
@@ -209,10 +278,12 @@ interface SpotifyWebApi {
 // ─── Singletons ───────────────────────────────────────────────────────────────
 
 object SpotifyRetrofit {
+    val gson: Gson = Gson()
+
     val auth: SpotifyAuthApi by lazy {
         Retrofit.Builder()
             .baseUrl("https://accounts.spotify.com/")
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
             .create(SpotifyAuthApi::class.java)
     }
@@ -220,7 +291,7 @@ object SpotifyRetrofit {
     val api: SpotifyWebApi by lazy {
         Retrofit.Builder()
             .baseUrl("https://api.spotify.com/")
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
             .create(SpotifyWebApi::class.java)
     }

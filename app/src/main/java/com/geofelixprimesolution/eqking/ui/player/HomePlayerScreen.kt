@@ -3429,7 +3429,7 @@ private fun EmbeddedStreamingLibrary(
             val token = StreamingAuthState.spotifyAccessToken.value
             if (token.isEmpty()) {
                 StreamingAuthState.setSpotifyConnected(context, false)
-            } else if (spotifyTracks.isEmpty() && !isSpotifyLoading) {
+            } else if (spotifyTracks.isEmpty() && SpotifyRepository.playlists.value.isEmpty() && !isSpotifyLoading) {
                 SpotifyRepository.loadLibrary(context, token)
             }
         }

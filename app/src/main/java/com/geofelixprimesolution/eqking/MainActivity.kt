@@ -188,12 +188,19 @@ class MainActivity : ComponentActivity() {
     private fun handleAuthIntent(intent: Intent?) {
         SpotifyManager.extractErrorFromIntent(intent)?.let { err ->
             android.util.Log.w("EqkingSpotify", "Auth error received: $err")
+            SpotifyManager.clearPendingAuthSession(this)
             SpotifyRepository.reportAuthError(err)
         }
         SpotifyManager.extractCodeFromIntent(intent)?.let { code ->
-            android.util.Log.d("EqkingSpotify", "Auth code received")
-            lifecycleScope.launch {
-                SpotifyRepository.exchangeTokenAndLoad(this@MainActivity, code)
+            if (!SpotifyManager.validateState(this, intent)) {
+                android.util.Log.w("EqkingSpotify", "OAuth state mismatch — ignoring callback")
+                SpotifyManager.clearPendingAuthSession(this)
+                SpotifyRepository.reportAuthError("state_mismatch")
+            } else {
+                android.util.Log.d("EqkingSpotify", "Auth code received")
+                lifecycleScope.launch {
+                    SpotifyRepository.exchangeTokenAndLoad(this@MainActivity, code)
+                }
             }
         }
         TidalManager.extractLoginQueryFromIntent(intent)?.let { rawQuery ->

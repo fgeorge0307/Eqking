@@ -1,5 +1,7 @@
 package com.geofelixprimesolution.eqking.ui.streaming
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -20,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MusicNote
@@ -133,7 +137,10 @@ fun SpotifyClientIdDialog(
     onDismiss: () -> Unit
 ) {
     val existing by StreamingAuthState.customSpotifyClientId.collectAsState()
+    val existingRedirect by StreamingAuthState.customSpotifyRedirectUri.collectAsState()
     var input by remember(existing) { mutableStateOf(existing) }
+    var redirectInput by remember(existingRedirect) { mutableStateOf(existingRedirect) }
+    val activeRedirect = redirectInput.ifBlank { SpotifyManager.REDIRECT_URI }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -144,19 +151,39 @@ fun SpotifyClientIdDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "Optional: Enter your own Spotify Developer Client ID (from developer.spotify.com) to bypass Spotify's Development Mode 5-user limit. Leave blank to use Eqking's default.",
+                    "Optional: Enter your own Spotify Developer Client ID (from developer.spotify.com) to bypass Spotify's Development Mode 5-user limit. Add this Redirect URI in your Spotify Dashboard app settings:",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Redirect URI: ${SpotifyManager.REDIRECT_URI}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Redirect URI: $activeRedirect",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Spotify Redirect URI", activeRedirect))
+                                Toast.makeText(context, "Redirect URI copied", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Redirect URI",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = input,
@@ -166,15 +193,39 @@ fun SpotifyClientIdDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = redirectInput,
+                    onValueChange = { redirectInput = it },
+                    label = { Text("Redirect URI override (optional)") },
+                    placeholder = { Text(SpotifyManager.REDIRECT_URI) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilterChip(
+                        selected = redirectInput.isBlank() || redirectInput == SpotifyManager.REDIRECT_URI,
+                        onClick = { redirectInput = "" },
+                        label = { Text("HTTPS (2026)", fontSize = 11.dynamicSp()) }
+                    )
+                    FilterChip(
+                        selected = redirectInput == SpotifyManager.LEGACY_REDIRECT_URI,
+                        onClick = { redirectInput = SpotifyManager.LEGACY_REDIRECT_URI },
+                        label = { Text("Legacy eqking://", fontSize = 11.dynamicSp()) }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     StreamingAuthState.setCustomSpotifyClientId(context, input.trim())
+                    StreamingAuthState.setCustomSpotifyRedirectUri(context, redirectInput.trim())
                     Toast.makeText(
                         context,
-                        if (input.isBlank()) "Restored default Spotify Client ID" else "Custom Spotify Client ID saved",
+                        if (input.isBlank()) "Saved Spotify settings (default Client ID)" else "Custom Spotify settings saved",
                         Toast.LENGTH_SHORT
                     ).show()
                     onDismiss()
@@ -201,11 +252,16 @@ fun SpotifyStreamingHubView(
 ) {
     val scope = rememberCoroutineScope()
     val isConnected by StreamingAuthState.isSpotifyConnected.collectAsState()
+    val userDisplayName by SpotifyRepository.userDisplayName.collectAsState()
     val isLoading by SpotifyRepository.isLoading.collectAsState()
     val isLoadingMore by SpotifyRepository.isLoadingMore.collectAsState()
+    val isLoadingMorePlaylists by SpotifyRepository.isLoadingMorePlaylists.collectAsState()
     val isPlaylistLoading by SpotifyRepository.isPlaylistLoading.collectAsState()
+    val isLoadingMorePlaylistTracks by SpotifyRepository.isLoadingMorePlaylistTracks.collectAsState()
     val isSearching by SpotifyRepository.isSearching.collectAsState()
     val hasMoreTracks by SpotifyRepository.hasMoreTracks.collectAsState()
+    val hasMorePlaylists by SpotifyRepository.hasMorePlaylists.collectAsState()
+    val hasMorePlaylistTracks by SpotifyRepository.hasMorePlaylistTracks.collectAsState()
     val tracks by SpotifyRepository.tracks.collectAsState()
     val playlists by SpotifyRepository.playlists.collectAsState()
     val activePlaylist by SpotifyRepository.activePlaylist.collectAsState()
@@ -219,6 +275,12 @@ fun SpotifyStreamingHubView(
     var searchQuery by remember { mutableStateOf("") }
     var showDevicePicker by remember { mutableStateOf(false) }
     var showClientIdDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isConnected) {
+        if (isConnected && tracks.isEmpty() && playlists.isEmpty() && !isLoading) {
+            SpotifyRepository.loadLibrary(context)
+        }
+    }
 
     LaunchedEffect(searchQuery, isConnected) {
         if (!isConnected) return@LaunchedEffect
@@ -296,7 +358,13 @@ fun SpotifyStreamingHubView(
                         )
                         Text(
                             text = if (isConnected) {
-                                activeDevice?.let { "Output: ${it.name}" } ?: "In-app library & Connect control"
+                                when {
+                                    activeDevice != null && !userDisplayName.isNullOrBlank() ->
+                                        "$userDisplayName • ${activeDevice.name}"
+                                    activeDevice != null -> "Output: ${activeDevice.name}"
+                                    !userDisplayName.isNullOrBlank() -> "$userDisplayName • In-app library"
+                                    else -> "In-app library & Connect control"
+                                }
                             } else {
                                 "Stream & control with Eqking 8-band EQ"
                             },
@@ -504,6 +572,39 @@ fun SpotifyStreamingHubView(
                 item(key = "sp_pl_loading", contentType = "loading_row") {
                     StreamingLoadingRow("Loading playlist tracks…", SpotifyGreen)
                 }
+            } else if (playlistTracks.isEmpty()) {
+                item(key = "sp_pl_empty", contentType = "empty_state") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "No playable tracks available in-app for this playlist.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onBase.copy(alpha = 0.72f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                SpotifyRepository.openExternalUri(context, "spotify:playlist:${openedPlaylist.id}")
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            border = BorderStroke(1.dp, SpotifyGreen),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = SpotifyGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open in Spotify", color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             } else {
                 items(playlistTracks, key = { "sp_plt_${it.uri}" }, contentType = { "track_row" }) { track ->
                     StreamingTrackItemRow(
@@ -518,12 +619,30 @@ fun SpotifyStreamingHubView(
                         }
                     )
                 }
+                if (hasMorePlaylistTracks) {
+                    item(key = "sp_pl_load_more", contentType = "load_more") {
+                        OutlinedButton(
+                            onClick = { scope.launch { SpotifyRepository.loadMorePlaylistTracks(context) } },
+                            enabled = !isLoadingMorePlaylistTracks,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                if (isLoadingMorePlaylistTracks) "Loading more tracks…" else "Load More Playlist Tracks",
+                                color = SpotifyGreen
+                            )
+                        }
+                    }
+                }
             }
             return@LazyColumn
         }
 
         // ── Main Library Mode (Playlists + Liked Songs) ──────────────────────
-        if (isLoading && tracks.isEmpty()) {
+        if (isLoading && tracks.isEmpty() && playlists.isEmpty()) {
             item(key = "sp_loading", contentType = "loading_row") {
                 StreamingLoadingRow("Syncing Spotify library…", SpotifyGreen)
             }
@@ -550,7 +669,7 @@ fun SpotifyStreamingHubView(
             if (playlists.isNotEmpty()) {
                 item(key = "sp_playlists_label", contentType = "section_label") {
                     Text(
-                        "Your Spotify Playlists",
+                        "Your Spotify Playlists (${playlists.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = SpotifyGreen,
                         fontWeight = FontWeight.Bold
@@ -560,28 +679,69 @@ fun SpotifyStreamingHubView(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(playlists, key = { "sp_pl_${it.id}" }, contentType = { "playlist_card" }) { pl ->
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = onBase.copy(alpha = 0.06f),
                                 modifier = Modifier
-                                    .width(148.dp)
-                                    .heightIn(min = 56.dp)
+                                    .width(156.dp)
                                     .clickable { scope.launch { SpotifyRepository.openPlaylist(context, pl) } }
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(SpotifyGreen.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!pl.coverUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = pl.coverUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            pl.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = onBase,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${pl.trackCount} songs",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SpotifyGreen,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasMorePlaylists) {
+                            item(key = "sp_pl_more", contentType = "load_more") {
+                                OutlinedButton(
+                                    onClick = { scope.launch { SpotifyRepository.loadMorePlaylists(context) } },
+                                    enabled = !isLoadingMorePlaylists,
+                                    modifier = Modifier.heightIn(min = 60.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.5f))
+                                ) {
                                     Text(
-                                        pl.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = onBase,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "${pl.trackCount} songs • Tap to open",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        if (isLoadingMorePlaylists) "Loading…" else "More Playlists",
                                         color = SpotifyGreen,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.dynamicSp()
                                     )
                                 }
                             }
