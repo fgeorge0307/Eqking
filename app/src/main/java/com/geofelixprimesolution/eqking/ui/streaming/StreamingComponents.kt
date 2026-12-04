@@ -208,12 +208,12 @@ fun SpotifyClientIdDialog(
                     FilterChip(
                         selected = redirectInput.isBlank() || redirectInput == SpotifyManager.REDIRECT_URI,
                         onClick = { redirectInput = "" },
-                        label = { Text("HTTPS (2026)", fontSize = 11.dynamicSp()) }
+                        label = { Text("Android eqking://", fontSize = 11.dynamicSp()) }
                     )
                     FilterChip(
-                        selected = redirectInput == SpotifyManager.LEGACY_REDIRECT_URI,
-                        onClick = { redirectInput = SpotifyManager.LEGACY_REDIRECT_URI },
-                        label = { Text("Legacy eqking://", fontSize = 11.dynamicSp()) }
+                        selected = redirectInput == SpotifyManager.HTTPS_REDIRECT_URI,
+                        onClick = { redirectInput = SpotifyManager.HTTPS_REDIRECT_URI },
+                        label = { Text("HTTPS (2026)", fontSize = 11.dynamicSp()) }
                     )
                 }
             }

@@ -188,13 +188,13 @@ class StreamingIntegrationTest {
     }
 
     @Test
-    fun spotifyRedirectUri_usesHttpsFor2026Policy() {
-        assertTrue(SpotifyManager.REDIRECT_URI.startsWith("https://"))
-        assertEquals("eqking://callback", SpotifyManager.LEGACY_REDIRECT_URI)
+    fun spotifyRedirectUri_defaultsToNativeCallbackWithHttpsOption() {
+        assertEquals("eqking://callback", SpotifyManager.REDIRECT_URI)
+        assertTrue(SpotifyManager.HTTPS_REDIRECT_URI.startsWith("https://"))
     }
 
     @Test
-    fun spotifyBuildAuthorizationUrl_includesPkceChallengeStateAndHttpsRedirect() {
+    fun spotifyBuildAuthorizationUrl_includesPkceChallengeStateAndRedirect() {
         val url = SpotifyManager.buildAuthorizationUrl(
             clientId = "test_client_123",
             codeChallenge = "abc_challenge_xyz",
@@ -208,7 +208,19 @@ class StreamingIntegrationTest {
         assertTrue(url.contains("code_challenge=abc_challenge_xyz"))
         assertTrue(url.contains("state=csrf_state_999"))
         assertTrue(url.contains("playlist-read-private"))
-        assertTrue(url.contains("spotify-callback.html"))
+        assertTrue(url.contains("eqking%3A%2F%2Fcallback"))
+    }
+
+    @Test
+    fun spotifyParseApiErrorMessage_handlesPlainText403Body() {
+        val plain = SpotifyRepository.parseSpotifyApiErrorMessage(
+            "Check settings on developer.spotify.com/dashboard, the user may not be registered."
+        )
+        assertEquals(
+            "Check settings on developer.spotify.com/dashboard, the user may not be registered.",
+            plain
+        )
+        assertNull(SpotifyRepository.parseSpotifyApiErrorMessage("<html><body>502</body></html>"))
     }
 
     @Test

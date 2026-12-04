@@ -11,15 +11,18 @@ import java.security.SecureRandom
 
 object SpotifyManager {
     /**
-     * HTTPS Redirect URI required by Spotify's 2025–2026 OAuth security policy.
-     * Hosted via GitHub Pages (`docs/spotify-callback.html`) which immediately hands off
-     * the authorization code & state to `eqking://callback` on-device (and is also
-     * registered as an HTTPS intent filter in AndroidManifest.xml).
+     * Native Android custom-scheme redirect URI registered on Eqking's Spotify Developer
+     * Dashboard app. Delivers the PKCE authorization code straight back to MainActivity
+     * with zero browser hops.
      */
-    const val REDIRECT_URI = "https://fgeorge0307.github.io/Eqking/spotify-callback.html"
+    const val REDIRECT_URI = "eqking://callback"
 
-    /** Legacy custom-scheme redirect URI for older Spotify Developer Dashboard apps. */
-    const val LEGACY_REDIRECT_URI = "eqking://callback"
+    /**
+     * Optional HTTPS Redirect URI for brand-new Spotify Developer Dashboard apps subject
+     * to Spotify's 2025–2026 HTTPS-only redirect rule. Hosted via GitHub Pages
+     * (`docs/spotify-callback.html`) which hands off the code & state to `eqking://callback`.
+     */
+    const val HTTPS_REDIRECT_URI = "https://fgeorge0307.github.io/Eqking/spotify-callback.html"
 
     private const val CALLBACK_HTTPS_HOST = "fgeorge0307.github.io"
     private const val CALLBACK_HTTPS_PATH_PREFIX = "/Eqking/spotify-callback"

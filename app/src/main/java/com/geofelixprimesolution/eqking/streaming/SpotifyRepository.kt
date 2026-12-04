@@ -834,10 +834,16 @@ object SpotifyRepository : StreamingTransportDelegate {
 
     internal fun parseSpotifyApiErrorMessage(rawJson: String?): String? {
         if (rawJson.isNullOrBlank()) return null
-        return runCatching {
+        val jsonMessage = runCatching {
             val envelope = SpotifyRetrofit.gson.fromJson(rawJson, SpotifyErrorEnvelope::class.java)
             envelope?.error?.message?.takeIf { it.isNotBlank() }
         }.getOrNull() ?: parseTokenError(rawJson)
+        if (!jsonMessage.isNullOrBlank()) return jsonMessage
+        // Spotify Development Mode 403 errors often return plain text (not JSON), e.g.
+        // "User not registered in the Developer Dashboard" or Premium owner requirement.
+        val plain = rawJson.trim().replace(Regex("\\s+"), " ")
+        return plain.takeIf { it.isNotBlank() && !it.startsWith("<") && !it.startsWith("{") }
+            ?.take(220)
     }
 
     internal fun describeSpotifyHttpError(code: Int, serverMessage: String? = null): String {
@@ -845,7 +851,7 @@ object SpotifyRepository : StreamingTransportDelegate {
         return when (code) {
             400 -> "Spotify rejected the request (HTTP 400)$suffix. Verify your Client ID and Redirect URI in Spotify settings."
             401 -> "Spotify session expired. Please sign in again."
-            403 -> "Spotify denied access (HTTP 403)$suffix. If using Development Mode, add your Spotify email to the Developer Dashboard allowlist—or enter your own Client ID in Settings."
+            403 -> "Spotify denied access (HTTP 403)$suffix. In Development Mode, make sure your email is added under User Management in Spotify Developer Dashboard and the app owner has Spotify Premium—or enter your own Client ID in Settings."
             404 -> "No active Spotify Connect device found. Open Spotify once on this phone or speaker."
             429 -> "Spotify rate limit reached. Please wait a moment and retry."
             else -> "Spotify API error (HTTP $code)$suffix."
